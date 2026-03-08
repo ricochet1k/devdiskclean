@@ -24,9 +24,16 @@ Typical disk usage tools (like `du` or `ncdu`) treat all data equally. `devdiskc
 ## ✨ Features
 
 - **11+ Specialized Cleaners:**
-  - **Languages:** Rust (`target`), Node.js (`node_modules`), Python (`venv`, `__pycache__`), Java/Kotlin (Gradle/Maven), Flutter/Dart.
-  - **Mobile:** Xcode (`DerivedData`, Simulators), Android (`AVDs`, Gradle cache), CocoaPods (`Pods`, Spec cache).
-  - **Systems:** Docker (Dangling images & build cache), Homebrew (Download cache).
+  - **Docker:** Dangling images and unused build cache.
+  - **Rust:** `target` directories and global `~/.cargo` caches.
+  - **Node.js:** `node_modules` folders.
+  - **Python:** `venv`, `.venv`, and `__pycache__`.
+  - **Xcode:** `DerivedData`, `iOS DeviceSupport`, `Archives`, and `iOS Simulators`.
+  - **Android:** `AVDs` (Simulator images) and global `Gradle` caches.
+  - **Java/Kotlin:** `build` (Gradle) and `target` (Maven) artifacts.
+  - **Flutter/Dart:** `build` and `.dart_tool` data.
+  - **Homebrew:** Global download cache.
+  - **CocoaPods:** Local `Pods` and global spec repository.
 - **Interactive TUI:** A polished `ratatui` interface with PageUp/Down support, category grouping (Big Wins, Stale, High Risk), and real-time disk free space reporting.
 - **Safety Defaults:** **Nothing is selected by default.** You are always in control. High-risk items are isolated and require individual opt-in.
 - **Smart Filtering:** Automatically ignores system-critical paths and hidden directories to keep the noise down and your machine safe.
