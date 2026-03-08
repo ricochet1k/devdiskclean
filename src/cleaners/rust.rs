@@ -53,5 +53,43 @@ impl Cleaner for RustCleaner {
     fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
         crate::cleaners::format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use std::fs;
+
+    #[test]
+    fn test_rust_discovery_positive() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::create_dir(path.join("target")).unwrap();
+        fs::write(path.join("Cargo.toml"), "").unwrap();
+        fs::write(path.join("target/binary"), "data").unwrap();
+
+        let cleaner = RustCleaner;
+        let results = cleaner.on_trigger(path, "Cargo.toml");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains("target"));
+        assert!(results[0].size > 0);
+    }
+
+    #[test]
+    fn test_rust_discovery_negative() {
+        let cleaner = RustCleaner;
+
+        // 1. Missing target
+        let dir1 = tempdir().unwrap();
+        fs::write(dir1.path().join("Cargo.toml"), "").unwrap();
+        assert_eq!(cleaner.on_trigger(dir1.path(), "Cargo.toml").len(), 0);
+
+        // 2. Missing Cargo.toml
+        let dir2 = tempdir().unwrap();
+        fs::create_dir(dir2.path().join("target")).unwrap();
+        assert_eq!(cleaner.on_trigger(dir2.path(), "target").len(), 0);
+    }
 }

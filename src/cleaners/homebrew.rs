@@ -63,3 +63,14 @@ impl Cleaner for HomebrewCleaner {
         format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_homebrew_discovery() {
+        let cleaner = HomebrewCleaner;
+        let _ = cleaner.global_discovery();
+    }
+}

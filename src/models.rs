@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use ratatui::style::Color;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Category {
     BuildArtifact,
     PackageCache,

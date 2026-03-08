@@ -53,5 +53,57 @@ impl Cleaner for NodeCleaner {
     fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
         crate::cleaners::format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use std::fs;
+
+    #[test]
+    fn test_node_discovery_positive() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::create_dir(path.join("node_modules")).unwrap();
+        fs::write(path.join("package.json"), "{}").unwrap();
+        fs::write(path.join("node_modules/some_lib"), "data").unwrap();
+
+        let cleaner = NodeCleaner;
+        let results = cleaner.on_trigger(path, "package.json");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains("node_modules"));
+        assert!(results[0].size > 0);
+        assert_eq!(results[0].category, Category::BuildArtifact);
+    }
+
+    #[test]
+    fn test_node_discovery_negative_missing_package_json() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::create_dir(path.join("node_modules")).unwrap();
+        // NO package.json
+
+        let cleaner = NodeCleaner;
+        let results = cleaner.on_trigger(path, "node_modules");
+        
+        assert_eq!(results.len(), 0);
+    }
+
+    #[test]
+    fn test_node_discovery_negative_missing_node_modules() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::write(path.join("package.json"), "{}").unwrap();
+        // NO node_modules
+
+        let cleaner = NodeCleaner;
+        let results = cleaner.on_trigger(path, "package.json");
+        
+        assert_eq!(results.len(), 0);
+    }
 }

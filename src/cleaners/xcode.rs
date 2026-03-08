@@ -65,3 +65,16 @@ impl Cleaner for XcodeCleaner {
         format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_xcode_discovery() {
+        let cleaner = XcodeCleaner;
+        // global_discovery depends on home_dir, hard to test without environment manipulation
+        // but we can verify it doesn't crash
+        let _ = cleaner.global_discovery();
+    }
+}

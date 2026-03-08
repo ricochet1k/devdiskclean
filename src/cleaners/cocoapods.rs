@@ -1,6 +1,6 @@
 use std::path::Path;
 use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::{Cleaner, calculate_dir_size, find_root_indices};
+use crate::cleaners::{Cleaner, calculate_dir_size, find_root_indices, format_standard_path};
 use chrono::{DateTime, Utc};
 use home::home_dir;
 use ratatui::text::Line;
@@ -83,7 +83,39 @@ impl Cleaner for CocoaPodsCleaner {
     }
 
     fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
-        crate::cleaners::format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
+        format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use std::fs;
+
+    #[test]
+    fn test_cocoapods_discovery_positive() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::write(path.join("Podfile"), "").unwrap();
+        fs::create_dir(path.join("Pods")).unwrap();
+        fs::write(path.join("Pods/some_pod"), "data").unwrap();
+
+        let cleaner = CocoaPodsCleaner;
+        let results = cleaner.on_trigger(path, "Podfile");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains("Pods"));
     }
 
+    #[test]
+    fn test_cocoapods_discovery_negative() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::create_dir(path.join("Pods")).unwrap();
+        let cleaner = CocoaPodsCleaner;
+        assert_eq!(cleaner.on_trigger(path, "Pods").len(), 0);
+    }
 }

@@ -58,5 +58,40 @@ impl Cleaner for FlutterCleaner {
     fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
         crate::cleaners::format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use std::fs;
+
+    #[test]
+    fn test_flutter_discovery_positive() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::write(path.join("pubspec.yaml"), "").unwrap();
+        fs::create_dir(path.join("build")).unwrap();
+        fs::write(path.join("build/app.apk"), "data").unwrap();
+
+        let cleaner = FlutterCleaner;
+        let results = cleaner.on_trigger(path, "pubspec.yaml");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains("build"));
+    }
+
+    #[test]
+    fn test_flutter_discovery_negative_no_anchor() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::create_dir(path.join("build")).unwrap();
+
+        let cleaner = FlutterCleaner;
+        let results = cleaner.on_trigger(path, "build");
+        
+        assert_eq!(results.len(), 0);
+    }
 }

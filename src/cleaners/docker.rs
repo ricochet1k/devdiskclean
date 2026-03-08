@@ -21,7 +21,6 @@ impl Cleaner for DockerCleaner {
         Vec::new()
     }
 
-
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
         let mut results = Vec::new();
         let images_out = cmd!("docker", "images", "-f", "dangling=true", "--format", "{{.ID}}|{{.Size}}")
@@ -112,4 +111,22 @@ fn parse_docker_size(s: &str) -> u64 {
     else if s.contains("MB") { (num * 1_000_000.0) as u64 }
     else if s.contains("KB") { (num * 1_000.0) as u64 }
     else { num as u64 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_docker_discovery() {
+        let cleaner = DockerCleaner;
+        let _ = cleaner.global_discovery();
+    }
+
+    #[test]
+    fn test_parse_docker_size() {
+        assert_eq!(parse_docker_size("1.2GB"), 1_200_000_000);
+        assert_eq!(parse_docker_size("450MB"), 450_000_000);
+        assert_eq!(parse_docker_size("10KB"), 10_000);
+    }
 }

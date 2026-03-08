@@ -87,5 +87,43 @@ impl Cleaner for JavaCleaner {
     fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
         crate::cleaners::format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use std::fs;
+
+    #[test]
+    fn test_java_discovery_gradle() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::write(path.join("build.gradle"), "").unwrap();
+        fs::create_dir(path.join("build")).unwrap();
+        fs::write(path.join("build/artifact.jar"), "data").unwrap();
+
+        let cleaner = JavaCleaner;
+        let results = cleaner.on_trigger(path, "build.gradle");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains("build"));
+    }
+
+    #[test]
+    fn test_java_discovery_maven() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::write(path.join("pom.xml"), "").unwrap();
+        fs::create_dir(path.join("target")).unwrap();
+        fs::write(path.join("target/app.jar"), "data").unwrap();
+
+        let cleaner = JavaCleaner;
+        let results = cleaner.on_trigger(path, "pom.xml");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains("target"));
+    }
 }

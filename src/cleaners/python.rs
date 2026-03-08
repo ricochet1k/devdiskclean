@@ -85,5 +85,60 @@ impl Cleaner for PythonCleaner {
     fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
         crate::cleaners::format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use std::fs;
+
+    #[test]
+    fn test_python_discovery_positive_venv() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        fs::write(path.join("requirements.txt"), "").unwrap();
+        let venv = path.join(".venv");
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::write(venv.join("bin/python"), "").unwrap();
+
+        let cleaner = PythonCleaner;
+        let results = cleaner.on_trigger(path, "requirements.txt");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains(".venv"));
+    }
+
+    #[test]
+    fn test_python_discovery_positive_pycache() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        let pycache = path.join("__pycache__");
+        fs::create_dir(&pycache).unwrap();
+        fs::write(pycache.join("module.pyc"), "data").unwrap();
+
+        let cleaner = PythonCleaner;
+        let results = cleaner.on_trigger(path, "__pycache__");
+        
+        assert_eq!(results.len(), 1);
+        assert!(results[0].id.contains("__pycache__"));
+    }
+
+    #[test]
+    fn test_python_discovery_negative_venv_no_anchor() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        
+        // NO requirements.txt
+        let venv = path.join(".venv");
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::write(venv.join("bin/python"), "").unwrap();
+
+        let cleaner = PythonCleaner;
+        let results = cleaner.on_trigger(path, ".venv");
+        
+        assert_eq!(results.len(), 0);
+    }
 }
