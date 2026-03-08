@@ -52,22 +52,27 @@ cargo install --path .
 
 **Run a dry-run scan of your current directory:**
 ```bash
-devdiskclean --path .
+devdiskclean
 ```
 
 **Include small files (< 1MB) in the scan:**
 ```bash
-devdiskclean --path . --all
+devdiskclean --all
 ```
 
 **Filter for "Stale" items (not accessed in X days):**
 ```bash
-devdiskclean --path . --days 30
+devdiskclean --days 30
+```
+
+**Scan a specific directory:**
+```bash
+devdiskclean --path /path/to/projects
 ```
 
 **Non-interactive mode (Dangerous! Deletes all discovered clutter):**
 ```bash
-devdiskclean --path . --delete
+devdiskclean --delete
 ```
 
 ## 🏗 Requirements
@@ -76,10 +81,5 @@ devdiskclean --path . --delete
 - **Git** (For safety checks)
 
 ## 🗺 Roadmap
-- [x] Trigger-based discovery engine
-- [x] Dual-anchor path highlighting
-- [x] 11+ specialized developer cleaners
-- [x] Recursive pruning for maximum speed
-- [ ] Custom user-defined prune lists
 - [ ] Export results to JSON/CSV
 - [ ] Background scanning daemon
