@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use ratatui::style::Color;
 
@@ -50,10 +49,15 @@ impl std::fmt::Display for RiskLevel {
 
 #[derive(Debug, Clone)]
 pub struct DiscoveryResult {
-    pub path: PathBuf,
+    pub id: String,
     pub size: u64,
     pub last_accessed: Option<DateTime<Utc>>,
     pub category: Category,
     pub risk_level: RiskLevel,
     pub risk_justification: String,
+    pub cleaner_id: String,
+    /// Index of the path component that is the repo root (contains .git)
+    pub repo_root_index: Option<usize>,
+    /// Index of the path component that is the project root (contains anchor file)
+    pub project_root_index: Option<usize>,
 }

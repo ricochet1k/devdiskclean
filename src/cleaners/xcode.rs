@@ -1,22 +1,23 @@
 use std::path::Path;
 use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::{Cleaner, calculate_dir_size};
+use crate::cleaners::{Cleaner, calculate_dir_size, format_standard_path, find_last_index};
 use chrono::{DateTime, Utc};
 use home::home_dir;
+use ratatui::text::Line;
 
 pub struct XcodeCleaner;
 
 impl Cleaner for XcodeCleaner {
-    fn name(&self) -> &str {
-        "Xcode Cleaner"
+    fn id(&self) -> &str { "xcode" }
+    fn name(&self) -> &str { "Xcode Cleaner" }
+    fn description(&self) -> &str { "Cleans Xcode DerivedData and iOS DeviceSupport files." }
+
+    fn triggers(&self) -> &[&str] {
+        &[] // Xcode is primarily global
     }
 
-    fn description(&self) -> &str {
-        "Cleans Xcode DerivedData and iOS DeviceSupport files."
-    }
-
-    fn probe(&self, _path: &Path) -> Vec<DiscoveryResult> {
-        Vec::new() // Xcode paths are global
+    fn on_trigger(&self, _parent: &Path, _trigger: &str) -> Vec<DiscoveryResult> {
+        Vec::new()
     }
 
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
@@ -41,18 +42,26 @@ impl Cleaner for XcodeCleaner {
                     let last_accessed = metadata.and_then(|m| m.accessed().ok())
                         .map(|t| DateTime::<Utc>::from(t));
 
+                    let project_root_index = find_last_index(&path);
+
                     results.push(DiscoveryResult {
-                        path,
+                        id: path.to_string_lossy().to_string(),
                         size,
                         last_accessed,
                         category: Category::BuildArtifact,
                         risk_level: RiskLevel::Low,
                         risk_justification: "Safe to delete; Xcode will recreate as needed.".to_string(),
+                        cleaner_id: self.id().to_string(),
+                        repo_root_index: None,
+                        project_root_index,
                     });
                 }
             }
         }
-
         results
+    }
+
+    fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
+        format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 }

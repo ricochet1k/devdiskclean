@@ -1,21 +1,22 @@
 use std::path::Path;
 use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::{Cleaner, calculate_dir_size};
+use crate::cleaners::{Cleaner, calculate_dir_size, format_standard_path, find_last_index};
 use chrono::{DateTime, Utc};
 use home::home_dir;
+use ratatui::text::Line;
 
 pub struct CargoCacheCleaner;
 
 impl Cleaner for CargoCacheCleaner {
-    fn name(&self) -> &str {
-        "Cargo Cache"
+    fn id(&self) -> &str { "cargo" }
+    fn name(&self) -> &str { "Cargo Cache" }
+    fn description(&self) -> &str { "Cleans global Cargo package and git caches." }
+
+    fn triggers(&self) -> &[&str] {
+        &[] // Cargo cache is global
     }
 
-    fn description(&self) -> &str {
-        "Cleans global Cargo package and git caches."
-    }
-
-    fn probe(&self, _path: &Path) -> Vec<DiscoveryResult> {
+    fn on_trigger(&self, _parent: &Path, _trigger: &str) -> Vec<DiscoveryResult> {
         Vec::new()
     }
 
@@ -39,18 +40,26 @@ impl Cleaner for CargoCacheCleaner {
                     let last_accessed = metadata.and_then(|m| m.accessed().ok())
                         .map(|t| DateTime::<Utc>::from(t));
 
+                    let project_root_index = find_last_index(&path);
+
                     results.push(DiscoveryResult {
-                        path,
+                        id: path.to_string_lossy().to_string(),
                         size,
                         last_accessed,
                         category: Category::PackageCache,
                         risk_level: RiskLevel::Low,
                         risk_justification: "Global cache; Cargo will re-download packages.".to_string(),
+                        cleaner_id: self.id().to_string(),
+                        repo_root_index: None,
+                        project_root_index,
                     });
                 }
             }
         }
-
         results
+    }
+
+    fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
+        format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 }
