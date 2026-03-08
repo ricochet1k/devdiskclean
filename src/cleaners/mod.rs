@@ -4,18 +4,16 @@ use walkdir::WalkDir;
 use anyhow::Result;
 use ratatui::text::{Line, Span};
 use ratatui::style::{Style, Color, Modifier};
+use std::sync::mpsc::Sender;
+use crate::utils::DeletionMsg;
 
 pub trait Cleaner {
     fn id(&self) -> &str;
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     
-    /// Returns a list of file or directory names that should trigger this cleaner.
     fn triggers(&self) -> &[&str];
 
-    /// Called when one of the triggers is found in a directory.
-    /// `parent` is the directory containing the trigger.
-    /// `trigger` is the specific name that matched.
     fn on_trigger(&self, parent: &Path, trigger: &str) -> Vec<DiscoveryResult>;
 
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
@@ -26,20 +24,15 @@ pub trait Cleaner {
         format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 
-    fn delete(&self, id: &str) -> Result<()> {
+    fn delete(&self, id: &str, tx: &Sender<DeletionMsg>) -> Result<()> {
         let path = Path::new(id);
-        if path.exists() {
-            if path.is_dir() { std::fs::remove_dir_all(path)?; }
-            else { std::fs::remove_file(path)?; }
-        }
+        crate::utils::delete_path_with_progress(path, tx)?;
         Ok(())
     }
 }
 
-/// Helper to find repo root index and project root index for a given path.
 pub fn find_root_indices(clutter_path: &Path, project_root: &Path) -> (Option<usize>, Option<usize>) {
     let components: Vec<_> = clutter_path.components().collect();
-    
     let project_root_idx = if components.len() >= 2 { Some(components.len() - 2) } else { None };
     
     let mut repo_root_idx = None;
@@ -55,11 +48,9 @@ pub fn find_root_indices(clutter_path: &Path, project_root: &Path) -> (Option<us
         }
         current = p.parent();
     }
-
     (repo_root_idx, project_root_idx)
 }
 
-/// Helper for global cleaners to highlight the last descriptive folder.
 pub fn find_last_index(path: &Path) -> Option<usize> {
     let count = path.components().count();
     if count > 0 { Some(count - 1) } else { None }
@@ -72,15 +63,12 @@ pub fn format_standard_path<'a>(path_str: &'a str, repo_idx: Option<usize>, proj
 
     for (i, comp) in components.iter().enumerate() {
         let s = comp.as_os_str().to_string_lossy();
-        
         let is_highlight = Some(i) == repo_idx || Some(i) == proj_idx;
-        
         if is_highlight {
             spans.push(Span::styled(s.to_string(), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)));
         } else {
             spans.push(Span::styled(s.to_string(), Style::default().fg(Color::DarkGray)));
         }
-
         if i < components.len() - 1 {
             spans.push(Span::styled("/", Style::default().fg(Color::DarkGray)));
         }

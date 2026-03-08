@@ -5,6 +5,8 @@ use duct::cmd;
 use anyhow::Result;
 use ratatui::text::{Line, Span};
 use ratatui::style::{Style, Color, Modifier};
+use std::sync::mpsc::Sender;
+use crate::utils::DeletionMsg;
 
 pub struct DockerCleaner;
 
@@ -14,7 +16,7 @@ impl Cleaner for DockerCleaner {
     fn description(&self) -> &str { "Identifies dangling images and unused build cache." }
 
     fn triggers(&self) -> &[&str] {
-        &[] // Docker is global
+        &[]
     }
 
     fn on_trigger(&self, _parent: &Path, _trigger: &str) -> Vec<DiscoveryResult> {
@@ -92,12 +94,15 @@ impl Cleaner for DockerCleaner {
         }
     }
 
-    fn delete(&self, id: &str) -> Result<()> {
+    fn delete(&self, id: &str, tx: &Sender<DeletionMsg>) -> Result<()> {
         if id.contains("image/") {
             let image_id = id.replace("docker://image/", "");
             let _ = cmd!("docker", "rmi", "-f", image_id).stderr_null().run();
+            // We don't have individual file counts for docker, so we just send one progress msg.
+            let _ = tx.send(DeletionMsg::Progress { files: 1, bytes: 0 }); 
         } else if id.contains("build-cache") {
             let _ = cmd!("docker", "builder", "prune", "-f").stderr_null().run();
+            let _ = tx.send(DeletionMsg::Progress { files: 1, bytes: 0 });
         }
         Ok(())
     }
