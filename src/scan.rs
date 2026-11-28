@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use home::home_dir;
+use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::cleaners::{Cleaner, PruneIndex};
@@ -40,18 +41,29 @@ pub fn scan(
     let mut results: Vec<DiscoveryResult> = Vec::new();
 
     if !options.skip_global {
-        for cleaner in cleaners {
-            on_progress(&format!("Checking {}...", cleaner.name()));
-            for result in cleaner.global_discovery() {
-                if filter_result(&result, options) && seen.insert(result.target.clone()) {
-                    results.push(result);
-                }
+        // Each cleaner's global discovery is dominated by walking large caches,
+        // which is syscall-bound and parallelises well. `par_iter` over a slice
+        // preserves order, so output stays deterministic.
+        on_progress("Checking global caches...");
+        let global: Vec<DiscoveryResult> = cleaners
+            .par_iter()
+            .flat_map(|cleaner| cleaner.global_discovery())
+            .collect();
+
+        for result in global {
+            if filter_result(&result, options) && seen.insert(result.target.clone()) {
+                results.push(result);
             }
         }
     }
 
     let prune_index = PruneIndex::new(cleaners);
     let triggers = TriggerMaps::new(cleaners);
+
+    // (cleaner index, project parent, trigger) -- measured in parallel below so
+    // the sequential walk only does cheap path checks.
+    let mut work: Vec<(usize, PathBuf, String)> = Vec::new();
+    let mut queued: HashSet<(usize, PathBuf)> = HashSet::new();
 
     for root in paths {
         on_progress(&format!("Walking {}...", root.display()));
@@ -69,15 +81,7 @@ pub fn scan(
             let parent = entry.path().parent().unwrap_or(Path::new("."));
 
             if let Some(indices) = triggers.by_name.get(file_name.as_ref()) {
-                dispatch(
-                    cleaners,
-                    indices,
-                    parent,
-                    &file_name,
-                    options,
-                    &mut seen,
-                    &mut results,
-                );
+                queue(&mut work, &mut queued, indices, parent, &file_name);
             }
 
             // Extension triggers (*.csproj, *.tf, *.uproject, ...).
@@ -85,15 +89,7 @@ pub fn scan(
                 && let Some(extension) = entry.path().extension().and_then(|ext| ext.to_str())
                 && let Some(indices) = triggers.by_extension.get(extension)
             {
-                dispatch(
-                    cleaners,
-                    indices,
-                    parent,
-                    &file_name,
-                    options,
-                    &mut seen,
-                    &mut results,
-                );
+                queue(&mut work, &mut queued, indices, parent, &file_name);
             }
 
             if entry.file_type().is_dir() {
@@ -112,7 +108,38 @@ pub fn scan(
         }
     }
 
+    if !work.is_empty() {
+        on_progress(&format!("Measuring {} candidate(s)...", work.len()));
+    }
+
+    // `par_iter` over a slice is indexed, so `collect` preserves work order and
+    // the result is deterministic.
+    let discovered: Vec<DiscoveryResult> = work
+        .par_iter()
+        .flat_map(|(index, parent, trigger)| cleaners[*index].on_trigger(parent, trigger))
+        .collect();
+
+    for result in discovered {
+        if filter_result(&result, options) && seen.insert(result.target.clone()) {
+            results.push(result);
+        }
+    }
+
     results
+}
+
+fn queue(
+    work: &mut Vec<(usize, PathBuf, String)>,
+    queued: &mut HashSet<(usize, PathBuf)>,
+    indices: &[usize],
+    parent: &Path,
+    trigger: &str,
+) {
+    for &index in indices {
+        if queued.insert((index, parent.to_path_buf())) {
+            work.push((index, parent.to_path_buf(), trigger.to_string()));
+        }
+    }
 }
 
 /// Trigger lookups built once per scan.
@@ -141,25 +168,6 @@ impl TriggerMaps {
         Self {
             by_name,
             by_extension,
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dispatch(
-    cleaners: &[Arc<dyn Cleaner>],
-    indices: &[usize],
-    parent: &Path,
-    trigger: &str,
-    options: &ScanOptions,
-    seen: &mut HashSet<Target>,
-    results: &mut Vec<DiscoveryResult>,
-) {
-    for &index in indices {
-        for result in cleaners[index].on_trigger(parent, trigger) {
-            if filter_result(&result, options) && seen.insert(result.target.clone()) {
-                results.push(result);
-            }
         }
     }
 }

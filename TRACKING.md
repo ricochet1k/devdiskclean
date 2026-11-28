@@ -19,7 +19,12 @@ leftovers and Tier 3.** Verified by:
   Linux inside the image (wired into CI)
 
 Done: C1-C6, B1-B16, D1-D4, D6, D7, T1-T5, all Tier 1 cache targets, all Tier 2
-project-local artifacts.
+project-local artifacts, `--json` output, and parallel sizing.
+
+Scan cost after parallelising discovery and sizing (`rayon`, measured on a dev
+Mac): global discovery 12.4s -> 5.1s, a `~/code` project scan 5.9s -> 0.8s warm,
+full default run ~18s -> ~7.9s. Result order stays deterministic; only
+`disk_free_bytes` varies between runs, which is inherent.
 
 ### Test architecture
 
@@ -296,7 +301,7 @@ that is exactly what this tool is supposed to find.** So:
 - [ ] `ignore::WalkBuilder` instead of the hand-rolled prune list (fixes B1/B2, adds
       `.gitignore` support)
 - [ ] TUI sort/filter — sort by size/age/category, `/` search, `c` category filter
-- [ ] Parallel sizing (`rayon`) + size cache
+- [x] Parallel sizing (`rayon`); size cache still open
 - [ ] Per-item drill-down — largest children before committing
 - [ ] "Why is this stale?" — `git log -1 --format='%cr'`, newest mtime, largest child
 - [ ] `--min-size`, `--top N`, keep-last-N-versions policies

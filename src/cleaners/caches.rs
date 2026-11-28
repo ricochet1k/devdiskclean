@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use home::home_dir;
+use rayon::prelude::*;
 
 use crate::cleaners::Cleaner;
-use crate::models::{Category, DiscoveryResult, RiskLevel};
+use crate::models::{Category, DiscoveryResult, RiskLevel, Target};
 
 /// Global caches that live outside any project. Declared as data so new targets
 /// are a one-line addition (TRACKING.md Tier 1).
@@ -384,23 +385,30 @@ pub fn discover(home: &Path) -> Vec<DiscoveryResult> {
 
 /// Like [`discover`], with the `$XDG_CACHE_HOME` root supplied explicitly.
 pub fn discover_with(home: &Path, cache_root: &Path) -> Vec<DiscoveryResult> {
-    let mut results = Vec::new();
+    // Measuring these trees is syscall-bound, so walk them concurrently.
+    // `par_iter` over a slice preserves order, keeping output deterministic.
+    let measured: Vec<DiscoveryResult> = TARGETS
+        .par_iter()
+        .filter_map(|target| {
+            let path = resolve(target.base, target.path, home, cache_root);
+            path.is_dir().then_some((target, path))
+        })
+        .map(|(target, path)| {
+            DiscoveryResult::global(&path, target.category, ID, target.risk, target.why)
+        })
+        .filter(|result| result.size > 0)
+        .collect();
+
+    let mut results = Vec::with_capacity(measured.len() + 2);
     let mut seen = std::collections::HashSet::new();
-
-    for target in TARGETS {
-        let path = resolve(target.base, target.path, home, cache_root);
-        if !path.is_dir() || !seen.insert(path.clone()) {
-            continue;
-        }
-
-        let result = DiscoveryResult::global(&path, target.category, ID, target.risk, target.why);
-        if result.size > 0 {
+    for result in measured {
+        if seen.insert(result.target.clone()) {
             results.push(result);
         }
     }
 
     for path in env_targets() {
-        if !path.is_dir() || !seen.insert(path.clone()) {
+        if !path.is_dir() || seen.contains(&Target::path(&path)) {
             continue;
         }
         let result = DiscoveryResult::global(
