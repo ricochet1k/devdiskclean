@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::cursor;
+use crossterm::event::{self, Event};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -20,8 +21,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table};
 
-use devdiskclean::app::{App, DeletionState, DisplayRow, disk_free_for};
+use devdiskclean::app::{App, DeletionState, DisplayRow, Effect, disk_free_for};
 use devdiskclean::cleaners::Cleaner;
+use devdiskclean::input::action_for;
 use devdiskclean::models::{DiscoveryResult, RiskLevel};
 use devdiskclean::output::{Action, DeletionSummary, Report};
 use devdiskclean::scan::ScanOptions;
@@ -358,8 +360,11 @@ impl TerminalSession {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        // Leave the alternate screen before anything else is printed, restore the
+        // cursor, and flush: a half-written restore leaves the terminal broken.
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
+        let _ = io::stdout().flush();
     }
 }
 
@@ -591,42 +596,18 @@ fn run_tui(
         let Event::Key(key) = event::read()? else {
             continue;
         };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
-            break;
-        }
 
-        if app.confirming_delete {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    let to_delete = app.selected_results();
-                    let (tx, rx) = mpsc::channel();
-                    app.deleting = Some(DeletionState::new(rx, to_delete.len()));
-                    app.confirming_delete = false;
-                    let thread_cleaners = app.cleaners.clone();
-                    std::thread::spawn(move || {
-                        perform_deletion(to_delete, &thread_cleaners, &tx);
-                    });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    app.confirming_delete = false;
-                }
-                _ => {}
-            }
-        } else if app.deleting.is_none() {
-            match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => break,
-                KeyCode::Up => app.previous(),
-                KeyCode::Down => app.next(),
-                KeyCode::PageUp => app.page_up(),
-                KeyCode::PageDown => app.page_down(),
-                KeyCode::Char(' ') => app.toggle(),
-                KeyCode::Enter if app.get_total_selected_size() > 0 => {
-                    app.confirming_delete = true;
-                }
-                _ => {}
+        let action = action_for(key, app.mode());
+        match app.apply(action) {
+            Effect::None => {}
+            Effect::Quit => break,
+            Effect::StartDeletion(to_delete) => {
+                let (tx, rx) = mpsc::channel();
+                app.deleting = Some(DeletionState::new(rx, to_delete.len()));
+                let thread_cleaners = app.cleaners.clone();
+                std::thread::spawn(move || {
+                    perform_deletion(to_delete, &thread_cleaners, &tx);
+                });
             }
         }
     }

@@ -2,14 +2,13 @@ use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use anyhow::{Result, bail};
-use duct::cmd;
 use home::home_dir;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::cleaners::Cleaner;
 use crate::models::{Category, DiscoveryResult, RiskLevel, SizeBasis, Target};
-use crate::utils::DeletionMsg;
+use crate::utils::{DeletionMsg, run_quiet};
 
 pub struct DockerCleaner;
 
@@ -55,16 +54,16 @@ impl Cleaner for DockerCleaner {
             }
         }
 
-        let images = cmd!(
+        let images = run_quiet(
             "docker",
-            "images",
-            "-f",
-            "dangling=true",
-            "--format",
-            "{{.ID}}|{{.Size}}"
-        )
-        .stderr_null()
-        .read();
+            &[
+                "images",
+                "-f",
+                "dangling=true",
+                "--format",
+                "{{.ID}}|{{.Size}}",
+            ],
+        );
 
         if let Ok(stdout) = images {
             for line in stdout.lines() {
@@ -88,15 +87,10 @@ impl Cleaner for DockerCleaner {
             }
         }
 
-        let df = cmd!(
+        let df = run_quiet(
             "docker",
-            "system",
-            "df",
-            "--format",
-            "{{.Type}}|{{.Reclaimable}}"
-        )
-        .stderr_null()
-        .read();
+            &["system", "df", "--format", "{{.Type}}|{{.Reclaimable}}"],
+        );
 
         if let Ok(stdout) = df {
             for line in stdout.lines() {
@@ -160,16 +154,10 @@ impl Cleaner for DockerCleaner {
     fn delete(&self, target: &Target, tx: &Sender<DeletionMsg>) -> Result<()> {
         match target {
             Target::DockerImage(id) => {
-                cmd!("docker", "rmi", "-f", id)
-                    .stderr_null()
-                    .run()
-                    .map_err(|e| anyhow::anyhow!("docker rmi {id} failed: {e}"))?;
+                run_quiet("docker", &["rmi", "-f", id])?;
             }
             Target::DockerBuildCache => {
-                cmd!("docker", "builder", "prune", "-f")
-                    .stderr_null()
-                    .run()
-                    .map_err(|e| anyhow::anyhow!("docker builder prune failed: {e}"))?;
+                run_quiet("docker", &["builder", "prune", "-f"])?;
             }
             other => bail!("docker cleaner cannot delete {other}"),
         }

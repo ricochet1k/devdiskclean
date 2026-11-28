@@ -5,12 +5,14 @@
 
 pub mod app;
 pub mod cleaners;
+pub mod input;
 pub mod models;
 pub mod output;
 pub mod scan;
 pub mod utils;
 
-pub use app::App;
+pub use app::{App, Effect};
+pub use input::{Mode, action_for};
 pub use models::{Category, DiscoveryResult, RiskLevel, SizeBasis, Target};
 pub use output::{Action, DeletionSummary, Report};
 pub use scan::{ScanOptions, scan};

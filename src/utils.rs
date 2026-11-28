@@ -56,11 +56,7 @@ pub fn git_state(repo: &Path) -> GitState {
         return *state;
     }
 
-    let state = match cmd!("git", "status", "--porcelain")
-        .dir(repo)
-        .stderr_null()
-        .read()
-    {
+    let state = match run_quiet_in(Some(repo), "git", &["status", "--porcelain"]) {
         Ok(out) if out.trim().is_empty() => GitState::Clean,
         Ok(_) => GitState::Dirty,
         Err(_) => GitState::Unknown,
@@ -76,11 +72,7 @@ pub fn has_tracked_files(target: &Path) -> bool {
     if find_git_root(target).is_none() {
         return false;
     }
-    match cmd!("git", "ls-files", "--")
-        .dir(target)
-        .stderr_null()
-        .read()
-    {
+    match run_quiet_in(Some(target), "git", &["ls-files", "--"]) {
         Ok(out) => !out.trim().is_empty(),
         Err(_) => false,
     }
@@ -121,6 +113,38 @@ pub fn project_risk(project_root: &Path, target: &Path, restore_hint: &str) -> (
             format!("Could not verify git status; treating as unverified. {restore_hint}"),
         ),
     }
+}
+
+/// Runs a command with both streams captured.
+///
+/// The TUI owns stdout and stderr: a subprocess that inherits either will
+/// scribble over the interface (this is how `docker rmi` used to dump its
+/// `Untagged:`/`Deleted:` lines into the middle of the screen).
+pub fn run_quiet(program: &str, args: &[&str]) -> anyhow::Result<String> {
+    run_quiet_in(None, program, args)
+}
+
+/// Like [`run_quiet`], with a working directory.
+pub fn run_quiet_in(dir: Option<&Path>, program: &str, args: &[&str]) -> anyhow::Result<String> {
+    let mut command = cmd(program, args);
+    if let Some(dir) = dir {
+        command = command.dir(dir);
+    }
+
+    let output = command
+        .stdout_capture()
+        .stderr_capture()
+        .unchecked()
+        .run()
+        .map_err(|e| anyhow::anyhow!("could not run {program}: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        anyhow::bail!("{program} failed ({}): {detail}", output.status);
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Recursively deletes a path while reporting progress.
@@ -180,6 +204,29 @@ mod tests {
             }
         }
         (files, bytes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_quiet_captures_both_streams() {
+        let stdout = run_quiet("sh", &["-c", "echo captured-out; echo noise >&2"]).unwrap();
+        assert_eq!(stdout.trim(), "captured-out");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_quiet_reports_failures_with_stderr() {
+        let error = run_quiet("sh", &["-c", "echo boom >&2; exit 3"]).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("boom"),
+            "error should include stderr: {message}"
+        );
+    }
+
+    #[test]
+    fn run_quiet_reports_a_missing_program() {
+        assert!(run_quiet("devdiskclean-no-such-binary", &[]).is_err());
     }
 
     #[test]

@@ -15,6 +15,7 @@ use ratatui::widgets::TableState;
 use sysinfo::Disks;
 
 use crate::cleaners::Cleaner;
+use crate::input::{Action, Mode};
 use crate::models::{DiscoveryResult, RiskLevel};
 use crate::utils::DeletionMsg;
 
@@ -22,6 +23,14 @@ pub const BIG_WIN_THRESHOLD: u64 = 250_000_000; // 250MB
 pub const STALE_THRESHOLD_DAYS: i64 = 30;
 pub const DISK_FREE_REFRESH: Duration = Duration::from_secs(2);
 pub const STATUS_MESSAGE_TTL: Duration = Duration::from_secs(3);
+
+/// Work the event loop still has to perform after a key action was applied.
+#[derive(Debug)]
+pub enum Effect {
+    None,
+    Quit,
+    StartDeletion(Vec<DiscoveryResult>),
+}
 
 #[derive(Clone)]
 pub enum DisplayRow {
@@ -197,20 +206,81 @@ impl App {
         }
     }
 
+    pub fn mode(&self) -> Mode {
+        if self.confirming_delete {
+            Mode::Confirming
+        } else if self.deleting.is_some() {
+            Mode::Deleting
+        } else {
+            Mode::Normal
+        }
+    }
+
+    /// Applies a mapped key action. Returns anything the caller still has to do
+    /// (spawning the deletion worker, leaving the loop).
+    pub fn apply(&mut self, action: Action) -> Effect {
+        match action {
+            Action::Quit => Effect::Quit,
+            Action::MoveNext => {
+                self.next();
+                Effect::None
+            }
+            Action::MovePrevious => {
+                self.previous();
+                Effect::None
+            }
+            Action::PageNext => {
+                self.page_down();
+                Effect::None
+            }
+            Action::PagePrevious => {
+                self.page_up();
+                Effect::None
+            }
+            Action::Toggle => {
+                self.toggle();
+                Effect::None
+            }
+            Action::RequestDelete => {
+                if self.get_total_selected_size() > 0 {
+                    self.confirming_delete = true;
+                }
+                Effect::None
+            }
+            Action::ConfirmDelete => {
+                if !self.confirming_delete {
+                    return Effect::None;
+                }
+                self.confirming_delete = false;
+                let items = self.selected_results();
+                if items.is_empty() {
+                    Effect::None
+                } else {
+                    Effect::StartDeletion(items)
+                }
+            }
+            Action::CancelDelete => {
+                self.confirming_delete = false;
+                Effect::None
+            }
+            Action::Ignore => Effect::None,
+        }
+    }
+
     pub fn next(&mut self) {
-        if self.is_busy() {
+        if self.is_busy() || self.display_rows.is_empty() {
             return;
         }
-        let last = self.display_rows.len().saturating_sub(1);
+        let last = self.display_rows.len() - 1;
         let i = match self.state.selected() {
-            Some(i) => i.min(last),
+            Some(i) => (i + 1).min(last),
             None => 0,
         };
         self.state.select(Some(i));
     }
 
     pub fn previous(&mut self) {
-        if self.is_busy() {
+        if self.is_busy() || self.display_rows.is_empty() {
             return;
         }
         let i = match self.state.selected() {
@@ -221,10 +291,10 @@ impl App {
     }
 
     pub fn page_down(&mut self) {
-        if self.is_busy() {
+        if self.is_busy() || self.display_rows.is_empty() {
             return;
         }
-        let last = self.display_rows.len().saturating_sub(1);
+        let last = self.display_rows.len() - 1;
         let i = match self.state.selected() {
             Some(i) => i.saturating_add(10).min(last),
             None => 0,
@@ -233,7 +303,7 @@ impl App {
     }
 
     pub fn page_up(&mut self) {
-        if self.is_busy() {
+        if self.is_busy() || self.display_rows.is_empty() {
             return;
         }
         let i = match self.state.selected() {
@@ -402,7 +472,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::action_for;
     use crate::models::{Category, Target};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::mpsc;
 
     fn result(name: &str, size: u64, risk: RiskLevel, age_days: i64) -> DiscoveryResult {
@@ -589,6 +661,197 @@ mod tests {
         let mut abandoned = DeletionState::new(rx, 5);
         drop(tx);
         assert!(abandoned.drain(), "a lost worker must not hang the UI");
+    }
+
+    // -- navigation: the regression that shipped ----------------------------
+
+    #[test]
+    fn down_moves_the_cursor() {
+        let mut app = app(vec![
+            result("a", 1, RiskLevel::Low, 0),
+            result("b", 2, RiskLevel::Low, 0),
+        ]);
+        app.state.select(Some(0));
+
+        app.next();
+        assert_eq!(app.state.selected(), Some(1));
+    }
+
+    #[test]
+    fn down_stops_at_the_last_row() {
+        let mut app = app(vec![result("a", 1, RiskLevel::Low, 0)]);
+        let last = app.display_rows.len() - 1;
+        app.state.select(Some(last));
+
+        app.next();
+        assert_eq!(app.state.selected(), Some(last));
+    }
+
+    #[test]
+    fn up_stops_at_the_first_row() {
+        let mut app = app(vec![
+            result("a", 1, RiskLevel::Low, 0),
+            result("b", 2, RiskLevel::Low, 0),
+        ]);
+        app.state.select(Some(1));
+
+        app.previous();
+        assert_eq!(app.state.selected(), Some(0));
+        app.previous();
+        assert_eq!(app.state.selected(), Some(0));
+    }
+
+    #[test]
+    fn paging_moves_by_ten_and_clamps() {
+        let rows = (0..25)
+            .map(|i| result(&format!("r{i}"), 1, RiskLevel::Low, 0))
+            .collect::<Vec<_>>();
+        let mut app = app(rows);
+
+        let last = app.display_rows.len() - 1;
+
+        app.state.select(Some(0));
+        app.page_down();
+        assert_eq!(app.state.selected(), Some(10));
+        app.page_down();
+        assert_eq!(app.state.selected(), Some(20));
+        app.page_down();
+        assert_eq!(app.state.selected(), Some(last), "clamped to the last row");
+
+        app.page_up();
+        assert_eq!(app.state.selected(), Some(last.saturating_sub(10)));
+    }
+
+    /// Every row must be reachable with Down alone; this is what was broken.
+    #[test]
+    fn pressing_down_reaches_every_row() {
+        let mut app = app(vec![
+            result("a", 1, RiskLevel::Low, 0),
+            result("b", 2, RiskLevel::Low, 0),
+            result("c", 3, RiskLevel::High, 0),
+        ]);
+        app.state.select(Some(0));
+
+        let mut visited = vec![0];
+        for _ in 0..app.display_rows.len() {
+            app.next();
+            visited.push(app.state.selected().unwrap());
+        }
+
+        let expected: Vec<usize> = (0..app.display_rows.len()).collect();
+        assert_eq!(&visited[..app.display_rows.len()], &expected[..]);
+    }
+
+    #[test]
+    fn navigation_leaves_selection_unset_on_an_empty_list() {
+        let mut app = app(Vec::new());
+        app.next();
+        assert_eq!(
+            app.state.selected(),
+            None,
+            "must not select a row that does not exist"
+        );
+        app.page_down();
+        assert_eq!(app.state.selected(), None);
+    }
+
+    // -- the real key path ---------------------------------------------------
+
+    fn press(app: &mut App, code: KeyCode) -> Effect {
+        app.apply(action_for(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            app.mode(),
+        ))
+    }
+
+    /// A scripted session through the actual key mapping: move to the second
+    /// item and select it.
+    #[test]
+    fn scripted_session_moves_and_selects_one_item() {
+        let mut app = app(vec![
+            result("a", 10, RiskLevel::Low, 0),
+            result("b", 20, RiskLevel::Low, 0),
+        ]);
+        assert!(matches!(&app.display_rows[0], DisplayRow::Header(_)));
+
+        press(&mut app, KeyCode::Down); // header -> first item
+        press(&mut app, KeyCode::Down); // first item -> second item
+        press(&mut app, KeyCode::Char(' '));
+
+        // Expect the item actually under the cursor: grouping reorders rows.
+        let expected = match &app.display_rows[app.state.selected().unwrap()] {
+            DisplayRow::Item(r, selected) => {
+                assert!(selected, "the row under the cursor should be selected");
+                r.clone()
+            }
+            DisplayRow::Header(_) => panic!("cursor should be on an item"),
+        };
+
+        let selected = app.selected_results();
+        assert_eq!(selected.len(), 1, "exactly one item selected");
+        assert_eq!(selected[0].target.key(), expected.target.key());
+        assert_eq!(app.get_total_selected_size(), expected.size);
+    }
+
+    #[test]
+    fn enter_without_a_selection_does_not_open_the_dialog() {
+        let mut app = app(vec![result("a", 10, RiskLevel::Low, 0)]);
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.confirming_delete);
+        assert_eq!(app.mode(), Mode::Normal);
+    }
+
+    #[test]
+    fn enter_confirms_then_y_starts_the_deletion() {
+        let mut app = app(vec![result("a", 10, RiskLevel::Low, 0)]);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.confirming_delete);
+        assert_eq!(app.mode(), Mode::Confirming);
+
+        match press(&mut app, KeyCode::Char('y')) {
+            Effect::StartDeletion(items) => assert_eq!(items.len(), 1),
+            other => panic!("expected StartDeletion, got {other:?}"),
+        }
+        assert!(!app.confirming_delete);
+    }
+
+    #[test]
+    fn escape_cancels_the_dialog_instead_of_quitting() {
+        let mut app = app(vec![result("a", 10, RiskLevel::Low, 0)]);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.confirming_delete);
+
+        // Esc in the dialog must cancel, not exit the program.
+        assert!(matches!(press(&mut app, KeyCode::Esc), Effect::None));
+        assert!(!app.confirming_delete);
+
+        // In normal mode Esc quits.
+        assert!(matches!(press(&mut app, KeyCode::Esc), Effect::Quit));
+    }
+
+    #[test]
+    fn navigation_is_blocked_while_the_dialog_is_open() {
+        let mut app = app(vec![
+            result("a", 10, RiskLevel::Low, 0),
+            result("b", 10, RiskLevel::Low, 0),
+        ]);
+        press(&mut app, KeyCode::Down);
+        let before = app.state.selected();
+
+        app.confirming_delete = true;
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.state.selected(), before);
+    }
+
+    #[test]
+    fn q_quits_from_normal_mode() {
+        let mut app = app(vec![result("a", 1, RiskLevel::Low, 0)]);
+        assert!(matches!(press(&mut app, KeyCode::Char('q')), Effect::Quit));
     }
 
     #[test]

@@ -32,10 +32,12 @@ full default run ~18s -> ~7.9s. Result order stays deterministic; only
 |---|---|---|
 | Unit | `src/cleaners/*` | each cleaner against a tempdir fixture; risk tables; hardlink/symlink sizing |
 | Engine | `src/scan.rs` | trigger + extension dispatch, dedupe, pruning, size/day filters, progress |
-| UI state | `src/app.rs` | grouping, section toggles, navigation safety, failed-item retention |
+| Keys | `src/input.rs` | every binding per mode (normal / confirming / deleting), key-release filtering, Ctrl-C |
+| UI state | `src/app.rs` | grouping, section toggles, **cursor movement**, scripted key sessions, failed-item retention |
 | Integration | `tests/deletion.rs` | scan→delete through the public API, symlink safety, tracked-vs-ignored risk, error propagation |
 | End-to-end | `docker/` | real binary against disposable fixtures, sparse Docker image, High-risk gating|
 | Contract | `src/output.rs`, `tests/json.rs` | JSON schema stability, action states, exact byte assertions via `jq` |
+| Terminal safety | `tests/no_terminal_leak.rs` | no subprocess may write to the terminal the TUI owns (stub `docker`, temp `HOME`) |
 
 The lib/bin split is what made this possible: previously everything lived in
 `src/main.rs` and nothing could be imported by a test.
@@ -47,6 +49,18 @@ The lib/bin split is what made this possible: previously everything lived in
 - Tier 1 leftovers: iOS device backups, Trash + APFS snapshots, stale Android
   SDK `platforms/*` / `build-tools/*` (needs a keep-last-N policy).
 - Tier 3 product features, plus the optional "mark gitignored findings" badge.
+
+### Fixed after shipping
+
+- **B17 — Down arrow never moved the cursor.** `App::next` clamped instead of
+  incrementing, so the selection was stuck on the first row. Replaced by a pure
+  key map (`src/input.rs`) plus cursor tests; `pressing_down_reaches_every_row`
+  now guards it.
+- **B18 — cleaner subprocess output sprayed over the TUI.** `docker rmi -f` and
+  `docker builder prune -f` were run with stdout inherited, so Docker's
+  `Untagged:`/`Deleted:` lines landed in the middle of the interface. All
+  subprocesses now go through `utils::run_quiet` (both streams captured, stderr
+  surfaced in the structured failure), and `tests/no_terminal_leak.rs` pins it.
 
 **Behaviour change:** `--delete` / `--delete-globals` now require `--yes`;
 without it they print the plan and exit without touching anything. High risk
