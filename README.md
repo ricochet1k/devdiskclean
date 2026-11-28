@@ -104,6 +104,48 @@ devdiskclean --delete --delete-globals --yes
 High-risk items (Xcode Archives, simulator devices) are **never** deleted
 non-interactively unless you pass `--force-risk`.
 
+**Machine-readable output (for scripts and CI):**
+```bash
+devdiskclean --json
+devdiskclean --json --delete --yes
+```
+
+`--json` prints a single document to stdout and never starts the TUI:
+
+```json
+{
+  "schema_version": 1,
+  "tool": "devdiskclean",
+  "tool_version": "0.1.0",
+  "action": "scan | dry_run | delete",
+  "scanned_paths": ["/Users/you/code"],
+  "disk_free_bytes": 123456789,
+  "summary": { "items": 3, "reclaimable_bytes": 4096 },
+  "items": [
+    {
+      "target": { "kind": "path", "path": "/Users/you/code/app/node_modules" },
+      "key": "/Users/you/code/app/node_modules",
+      "cleaner": "node",
+      "category": "build_artifact",
+      "size_bytes": 4096,
+      "size_basis": "logical",
+      "last_modified": "2026-02-01T12:00:00+00:00",
+      "risk": "low",
+      "risk_reason": "...",
+      "is_global": false
+    }
+  ],
+  "selection": null,
+  "held_back": null,
+  "deletion": null
+}
+```
+
+`selection`, `held_back` and `deletion` are always present (`null` when not
+applicable) so the key set is stable. `size_basis` is `logical` for normal
+directories and `allocated` for the sparse Docker disk image, matching what is
+actually reclaimed on disk.
+
 ## 🔒 Safety model
 
 - Deletion never follows symlinks: a workspace link such as

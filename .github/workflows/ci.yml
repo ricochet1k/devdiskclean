@@ -37,3 +37,18 @@ jobs:
 
     - name: Run tests
       run: cargo test --verbose
+
+  harness:
+    name: Safety harness (container)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build harness image
+      run: docker build -f docker/Dockerfile -t devdiskclean-harness .
+
+    # Runs the crate's tests in the image, then exercises the destructive paths
+    # (symlinks, tracked artifacts, sparse docker image) against fixtures that
+    # live only inside the container.
+    - name: Run destructive-path checks
+      run: docker run --rm --network none devdiskclean-harness

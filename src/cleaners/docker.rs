@@ -8,7 +8,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::cleaners::Cleaner;
-use crate::models::{Category, DiscoveryResult, RiskLevel, Target};
+use crate::models::{Category, DiscoveryResult, RiskLevel, SizeBasis, Target};
 use crate::utils::DeletionMsg;
 
 pub struct DockerCleaner;
@@ -74,6 +74,7 @@ impl Cleaner for DockerCleaner {
                 results.push(DiscoveryResult {
                     target: Target::DockerImage(id.trim().to_string()),
                     size: parse_docker_size(size),
+                    size_basis: SizeBasis::Logical,
                     last_modified: None,
                     category: Category::BuildArtifact,
                     risk_level: RiskLevel::Low,
@@ -112,6 +113,7 @@ impl Cleaner for DockerCleaner {
                 results.push(DiscoveryResult {
                     target: Target::DockerBuildCache,
                     size,
+                    size_basis: SizeBasis::Logical,
                     last_modified: None,
                     category: Category::BuildArtifact,
                     risk_level: RiskLevel::Low,

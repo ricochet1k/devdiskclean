@@ -12,7 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use walkdir::WalkDir;
 
-use crate::models::{Category, DiscoveryResult, RiskLevel, Target};
+use crate::models::{Category, DiscoveryResult, RiskLevel, SizeBasis, Target};
 use crate::utils::{DeletionMsg, delete_path_with_progress, find_git_root, project_risk};
 
 pub trait Cleaner: Send + Sync {
@@ -239,6 +239,7 @@ impl DiscoveryResult {
         Self {
             target: Target::path(target),
             size: stats.size,
+            size_basis: SizeBasis::Logical,
             last_modified: stats.newest_mtime,
             category,
             risk_level,
@@ -263,6 +264,7 @@ impl DiscoveryResult {
         Self {
             target: Target::path(target),
             size: stats.size,
+            size_basis: SizeBasis::Logical,
             last_modified: stats.newest_mtime,
             category,
             risk_level,
@@ -286,6 +288,7 @@ impl DiscoveryResult {
     ) -> Self {
         let mut result = Self::global(target, category, cleaner_id, risk_level, risk_justification);
         result.size = dir_stats(target).allocated;
+        result.size_basis = SizeBasis::Allocated;
         result
     }
 }

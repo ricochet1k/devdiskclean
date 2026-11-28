@@ -3,7 +3,7 @@
 FROM rust:1.88-slim-bookworm
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates jq \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -23,6 +23,7 @@ use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table};
 use devdiskclean::app::{App, DeletionState, DisplayRow, disk_free_for};
 use devdiskclean::cleaners::Cleaner;
 use devdiskclean::models::{DiscoveryResult, RiskLevel};
+use devdiskclean::output::{Action, DeletionSummary, Report};
 use devdiskclean::scan::ScanOptions;
 use devdiskclean::utils::DeletionMsg;
 use devdiskclean::{cleaners, scan};
@@ -64,6 +65,10 @@ struct Args {
     /// Allow High risk items to be deleted non-interactively
     #[arg(long, default_value_t = false)]
     force_risk: bool,
+
+    /// Emit machine-readable JSON instead of the interactive UI
+    #[arg(long, default_value_t = false)]
+    json: bool,
 }
 
 impl Args {
@@ -79,7 +84,9 @@ impl Args {
 fn main() -> Result<()> {
     let args = Args::parse();
 
-    println!("Scanning for developer clutter...");
+    if !args.json {
+        println!("Scanning for developer clutter...");
+    }
 
     let pb = ProgressBar::new_spinner();
     pb.set_style(
@@ -92,6 +99,10 @@ fn main() -> Result<()> {
         pb.set_message(message.to_string())
     });
     pb.finish_and_clear();
+
+    if args.json {
+        return run_json(all_results, &args, &cleaners);
+    }
 
     if all_results.is_empty() {
         println!("No reclaimable space found.");
@@ -110,59 +121,66 @@ fn main() -> Result<()> {
     run_tui(all_results, &ref_path, cleaners)
 }
 
-fn run_non_interactive(
-    all_results: Vec<DiscoveryResult>,
+/// Splits the discovered items into what the user asked to delete and what was
+/// held back because it is High risk.
+fn select_for_deletion(
+    all: &[DiscoveryResult],
     args: &Args,
-    cleaners: &[Arc<dyn Cleaner>],
-) -> Result<()> {
-    let mut to_delete: Vec<DiscoveryResult> = Vec::new();
+) -> (Vec<DiscoveryResult>, Vec<DiscoveryResult>) {
+    let mut selected: Vec<DiscoveryResult> = Vec::new();
     if args.delete {
-        to_delete.extend(all_results.iter().filter(|r| !r.is_global).cloned());
+        selected.extend(all.iter().filter(|r| !r.is_global).cloned());
     }
     if args.delete_globals {
-        to_delete.extend(all_results.iter().filter(|r| r.is_global).cloned());
+        selected.extend(all.iter().filter(|r| r.is_global).cloned());
     }
 
-    if to_delete.is_empty() {
-        println!("No items found matching the deletion criteria.");
-        return Ok(());
+    if args.force_risk {
+        return (selected, Vec::new());
     }
 
-    // High risk items are never removed non-interactively unless explicitly allowed.
     let mut held_back = Vec::new();
-    if !args.force_risk {
-        to_delete.retain(|r| {
-            if r.risk_level == RiskLevel::High {
-                held_back.push(r.clone());
-                false
-            } else {
-                true
-            }
-        });
-    }
+    selected.retain(|result| {
+        if result.risk_level == RiskLevel::High {
+            held_back.push(result.clone());
+            false
+        } else {
+            true
+        }
+    });
+    (selected, held_back)
+}
 
+fn location_of(result: &DiscoveryResult, cleaners: &[Arc<dyn Cleaner>]) -> String {
+    cleaners
+        .iter()
+        .find(|c| c.id() == result.cleaner_id)
+        .map(|c| {
+            c.format_location(result)
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .unwrap_or_else(|| result.target.key())
+}
+
+fn print_selection(
+    to_delete: &[DiscoveryResult],
+    held_back: &[DiscoveryResult],
+    cleaners: &[Arc<dyn Cleaner>],
+) {
     let total_size: u64 = to_delete.iter().map(|r| r.size).sum();
     println!(
         "{} item(s), {} reclaimable:",
         to_delete.len(),
         human_bytes(total_size as f64)
     );
-    for result in &to_delete {
-        let location = cleaners
-            .iter()
-            .find(|c| c.id() == result.cleaner_id)
-            .map(|c| {
-                c.format_location(result)
-                    .spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .unwrap_or_else(|| result.target.key());
+    for result in to_delete {
         println!(
             "  [{}] {} ({}, {})",
             result.risk_level,
-            location,
+            location_of(result, cleaners),
             human_bytes(result.size as f64),
             result.cleaner_id
         );
@@ -173,10 +191,46 @@ fn run_non_interactive(
             "\n{} High risk item(s) were skipped (use --force-risk to include):",
             held_back.len()
         );
-        for result in &held_back {
+        for result in held_back {
             println!("  [!] {} - {}", result.target, result.risk_justification);
         }
     }
+}
+
+/// Runs a deletion batch to completion and collects the outcome.
+fn delete_now(results: Vec<DiscoveryResult>, cleaners: &[Arc<dyn Cleaner>]) -> DeletionSummary {
+    let total = results.len();
+    let (tx, rx) = mpsc::channel();
+    perform_deletion(results, cleaners, &tx);
+    drop(tx);
+
+    let mut state = DeletionState::new(rx, total);
+    state.drain();
+
+    let mut succeeded: Vec<String> = state.succeeded.into_iter().collect();
+    succeeded.sort();
+
+    DeletionSummary {
+        files_deleted: state.files_deleted,
+        reclaimed_bytes: state.bytes_reclaimed,
+        succeeded,
+        failures: state.failures,
+    }
+}
+
+fn run_non_interactive(
+    all_results: Vec<DiscoveryResult>,
+    args: &Args,
+    cleaners: &[Arc<dyn Cleaner>],
+) -> Result<()> {
+    let (to_delete, held_back) = select_for_deletion(&all_results, args);
+
+    if to_delete.is_empty() && held_back.is_empty() {
+        println!("No items found matching the deletion criteria.");
+        return Ok(());
+    }
+
+    print_selection(&to_delete, &held_back, cleaners);
 
     if !args.yes {
         println!("\nDry run. Re-run with --yes to delete the items above.");
@@ -189,38 +243,64 @@ fn run_non_interactive(
     }
 
     println!("\nProceeding with deletion...");
-    let (tx, rx) = mpsc::channel();
-    perform_deletion(to_delete, cleaners, &tx);
-
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-    let mut failures = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
-        match msg {
-            DeletionMsg::Progress { files: f, bytes: b } => {
-                files += f;
-                bytes += b;
-            }
-            DeletionMsg::ItemFinished { key, result } => {
-                if let Err(error) = result {
-                    failures.push((key, error));
-                }
-            }
-        }
-    }
+    let summary = delete_now(to_delete, cleaners);
 
     println!("\n✨ Cleanup Summary:");
     println!("-------------------------------------------");
-    println!("Total Reclaimed:  {}", human_bytes(bytes as f64));
-    println!("Files Deleted:    {}", files);
-    if !failures.is_empty() {
-        println!("Failed items:     {}", failures.len());
-        for (key, error) in &failures {
+    println!(
+        "Total Reclaimed:  {}",
+        human_bytes(summary.reclaimed_bytes as f64)
+    );
+    println!("Files Deleted:    {}", summary.files_deleted);
+    if !summary.failures.is_empty() {
+        println!("Failed items:     {}", summary.failures.len());
+        for (key, error) in &summary.failures {
             println!("  [!] {}: {}", key, error);
         }
     }
     println!("-------------------------------------------\n");
 
+    Ok(())
+}
+
+/// `--json`: everything goes to stdout as a single document, nothing else.
+fn run_json(
+    all_results: Vec<DiscoveryResult>,
+    args: &Args,
+    cleaners: &[Arc<dyn Cleaner>],
+) -> Result<()> {
+    let wants_delete = args.delete || args.delete_globals;
+    let action = if !wants_delete {
+        Action::Scan
+    } else if !args.yes {
+        Action::DryRun
+    } else {
+        Action::Delete
+    };
+
+    let (to_delete, held_back) = if wants_delete {
+        select_for_deletion(&all_results, args)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let deletion = if action == Action::Delete && !to_delete.is_empty() {
+        Some(delete_now(to_delete.clone(), cleaners))
+    } else {
+        None
+    };
+
+    let report = Report {
+        action,
+        results: &all_results,
+        scanned_paths: &args.paths,
+        disk_free_bytes: args.paths.first().and_then(|path| disk_free_for(path)),
+        selection: wants_delete.then_some(to_delete.as_slice()),
+        held_back: &held_back,
+        deletion: deletion.as_ref(),
+    };
+
+    println!("{}", report.to_string_pretty());
     Ok(())
 }
 
@@ -297,25 +377,7 @@ fn run_tui(
         // Drain deletion progress. A disconnected channel means the worker is
         // gone; treat whatever arrived so far as final (TRACKING.md B6).
         if let Some(mut del) = app.deleting.take() {
-            let mut disconnected = false;
-            loop {
-                match del.rx.try_recv() {
-                    Ok(DeletionMsg::Progress { files, bytes }) => {
-                        del.add_progress(files, bytes);
-                    }
-                    Ok(DeletionMsg::ItemFinished { key, result }) => {
-                        del.record(key, result);
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-
-            let done = disconnected || del.items_done >= del.total_to_delete;
-            if done {
+            if del.drain() {
                 app.finish_deletion(del);
             } else {
                 app.deleting = Some(del);

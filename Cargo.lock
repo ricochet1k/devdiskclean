@@ -423,6 +423,7 @@ dependencies = [
  "human_bytes",
  "indicatif",
  "ratatui",
+ "serde_json",
  "sysinfo",
  "tempfile",
  "walkdir",

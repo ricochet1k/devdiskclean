@@ -35,6 +35,26 @@ impl fmt::Display for Target {
     }
 }
 
+/// How `size` was measured. Sparse files (notably `Docker.raw`) report very
+/// different logical and allocated sizes, and a JSON consumer comparing against
+/// `du` needs to know which one it is looking at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeBasis {
+    /// Sum of file lengths, as reported by `ls -l`.
+    Logical,
+    /// Blocks actually allocated on disk.
+    Allocated,
+}
+
+impl SizeBasis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SizeBasis::Logical => "logical",
+            SizeBasis::Allocated => "allocated",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     BuildArtifact,
@@ -85,6 +105,7 @@ impl std::fmt::Display for RiskLevel {
 pub struct DiscoveryResult {
     pub target: Target,
     pub size: u64,
+    pub size_basis: SizeBasis,
     /// Newest modification time found inside the target (see TRACKING.md B11).
     /// Directory atime is not a useful staleness signal.
     pub last_modified: Option<DateTime<Utc>>,

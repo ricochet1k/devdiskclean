@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -62,6 +62,21 @@ impl DeletionState {
             Err(error) => self.failures.push((key, error)),
         }
         self.items_done >= self.total_to_delete
+    }
+
+    /// Drains pending messages. Returns true when the batch is finished: every
+    /// item reported, or the worker vanished.
+    pub fn drain(&mut self) -> bool {
+        loop {
+            match self.rx.try_recv() {
+                Ok(DeletionMsg::Progress { files, bytes }) => self.add_progress(files, bytes),
+                Ok(DeletionMsg::ItemFinished { key, result }) => {
+                    self.record(key, result);
+                }
+                Err(TryRecvError::Empty) => return self.items_done >= self.total_to_delete,
+                Err(TryRecvError::Disconnected) => return true,
+            }
+        }
     }
 
     pub fn add_progress(&mut self, files: usize, bytes: u64) {
@@ -394,6 +409,7 @@ mod tests {
         DiscoveryResult {
             target: Target::path(format!("/tmp/{name}")),
             size,
+            size_basis: crate::models::SizeBasis::Logical,
             last_modified: Some(Utc::now() - chrono::Duration::days(age_days)),
             category: Category::BuildArtifact,
             risk_level: risk,
@@ -545,6 +561,34 @@ mod tests {
         assert_eq!(app.session_reclaimed_bytes, 10);
         assert_eq!(app.session_files_deleted, 1);
         assert!(app.deleting.is_none());
+    }
+
+    #[test]
+    fn drain_reports_completion_and_survives_a_closed_channel() {
+        let (tx, rx) = mpsc::channel::<DeletionMsg>();
+        let mut del = DeletionState::new(rx, 1);
+        tx.send(DeletionMsg::Progress {
+            files: 2,
+            bytes: 10,
+        })
+        .unwrap();
+        tx.send(DeletionMsg::ItemFinished {
+            key: "/tmp/a".to_string(),
+            result: Ok(()),
+        })
+        .unwrap();
+        drop(tx);
+
+        assert!(del.drain());
+        assert_eq!(del.files_deleted, 2);
+        assert_eq!(del.bytes_reclaimed, 10);
+        assert_eq!(del.succeeded.len(), 1);
+
+        // A channel that never delivers an item still terminates on disconnect.
+        let (tx, rx) = mpsc::channel::<DeletionMsg>();
+        let mut abandoned = DeletionState::new(rx, 5);
+        drop(tx);
+        assert!(abandoned.drain(), "a lost worker must not hang the UI");
     }
 
     #[test]

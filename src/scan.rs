@@ -456,6 +456,7 @@ mod tests {
         let mut small = DiscoveryResult {
             target: Target::path("/tmp/x"),
             size: 10,
+            size_basis: crate::models::SizeBasis::Logical,
             last_modified: Some(Utc::now()),
             category: Category::Temporary,
             risk_level: RiskLevel::Low,

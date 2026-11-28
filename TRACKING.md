@@ -12,11 +12,11 @@ each section. IDs are stable — reference them in commit messages (`fix(C1): ..
 **All implementation items closed except D8, React Native (partial), two Tier 1
 leftovers and Tier 3.** Verified by:
 
-- `cargo test` — 68 library tests + 7 integration tests
+- `cargo test` — 74 library tests + 9 integration tests
 - `cargo clippy --all-targets -- -D warnings` — clean
 - `cargo fmt --all --check` — clean
-- `./docker/run.sh` — 31 end-to-end checks, and the full test suite executed on
-  Linux inside the image
+- `./docker/run.sh` — 37 end-to-end checks, and the full test suite executed on
+  Linux inside the image (wired into CI)
 
 Done: C1-C6, B1-B16, D1-D4, D6, D7, T1-T5, all Tier 1 cache targets, all Tier 2
 project-local artifacts.
@@ -29,7 +29,8 @@ project-local artifacts.
 | Engine | `src/scan.rs` | trigger + extension dispatch, dedupe, pruning, size/day filters, progress |
 | UI state | `src/app.rs` | grouping, section toggles, navigation safety, failed-item retention |
 | Integration | `tests/deletion.rs` | scan→delete through the public API, symlink safety, tracked-vs-ignored risk, error propagation |
-| End-to-end | `docker/` | real binary against disposable fixtures, sparse Docker image, High-risk gating |
+| End-to-end | `docker/` | real binary against disposable fixtures, sparse Docker image, High-risk gating|
+| Contract | `src/output.rs`, `tests/json.rs` | JSON schema stability, action states, exact byte assertions via `jq` |
 
 The lib/bin split is what made this possible: previously everything lived in
 `src/main.rs` and nothing could be imported by a test.
@@ -289,7 +290,7 @@ that is exactly what this tool is supposed to find.** So:
 
 - [ ] Move to **Trash** by default (`trash` crate), `--permanent` to opt in
 - [ ] Audit log + `undo` — `~/.local/share/devdiskclean/history-<ts>.json`
-- [ ] `--json` / `--csv` export + `--dry-run --list` for scripting
+- [x] `--json` output (CSV still open) + `--dry-run --list` for scripting
 - [ ] Config file `~/.config/devdiskclean/config.toml` — ignore globs, per-cleaner
       enable/disable, declarative `[[rule]]` (anchor + target + risk)
 - [ ] `ignore::WalkBuilder` instead of the hand-rolled prune list (fixes B1/B2, adds

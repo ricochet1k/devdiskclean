@@ -177,17 +177,14 @@ mkdir -p "$HOME/Library/Containers/com.docker.docker/Data/vms/0/data"
 dd if=/dev/zero of="$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw" \
   bs=1M count=8 status=none
 truncate -s 64G "$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
-out=$(devdiskclean --paths "$WORK/empty" --all --delete-globals --force-risk)
-raw_line=$(printf '%s' "$out" | grep 'Docker.raw' || true)
-printf '%s\n' "$raw_line" | sed 's/^/    /'
-if [ -z "$raw_line" ]; then
-  bad "Docker.raw was not discovered"
-elif printf '%s' "$raw_line" | grep -q '64'; then
-  bad "logical (sparse) size was reported: $raw_line"
-elif printf '%s' "$raw_line" | grep -q 'MiB'; then
-  ok "allocated size reported"
+out=$(devdiskclean --paths "$WORK/empty" --all --delete-globals --force-risk --json)
+raw_size=$(printf '%s' "$out" | jq -r '.items[] | select(.target.path? // "" | endswith("Docker.raw")) | .size_bytes')
+raw_basis=$(printf '%s' "$out" | jq -r '.items[] | select(.target.path? // "" | endswith("Docker.raw")) | .size_basis')
+printf '    Docker.raw size_bytes=%s basis=%s (logical size is 68719476736)\n' "$raw_size" "$raw_basis"
+if [ "$raw_size" = "8388608" ] && [ "$raw_basis" = "allocated" ]; then
+  ok "allocated size reported exactly (8 MiB, not 64 GiB)"
 else
-  bad "unexpected size for Docker.raw: $raw_line"
+  bad "unexpected Docker.raw size: $raw_size ($raw_basis)"
 fi
 
 jsonruns "global deletion removes caches but never the High risk disk image"
@@ -196,6 +193,59 @@ printf '%s\n' "$out" | sed 's/^/    /'
 absent "$HOME/.npm/_cacache"
 exists "$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
 contains "High risk" "$out"
+
+jsonruns "--json emits a stable, parseable schema"
+mkdir -p "$WORK/jsonproj/dist" "$WORK/jsonproj/src"
+echo '{"name":"jsonproj"}' >"$WORK/jsonproj/package.json"
+echo 'bundle' >"$WORK/jsonproj/dist/bundle.js"
+echo 'src' >"$WORK/jsonproj/src/index.js"
+out=$(devdiskclean --paths "$WORK/jsonproj" --skip-global --all --json)
+printf '%s\n' "$out" | head -5 | sed 's/^/    /'
+if printf '%s' "$out" | jq -e '
+      .schema_version == 1
+      and .tool == "devdiskclean"
+      and .action == "scan"
+      and .summary.items == 1
+      and .items[0].cleaner == "web"
+      and .items[0].risk == "low"
+      and .items[0].category == "build_artifact"
+      and .items[0].size_basis == "logical"
+      and (.items[0].target.path | endswith("/dist"))
+      and has("selection") and has("held_back") and has("deletion")
+    ' >/dev/null; then
+  ok "schema is valid"
+else
+  bad "schema check failed"
+fi
+
+jsonruns "--json dry run reports the selection without deleting"
+out=$(devdiskclean --paths "$WORK/jsonproj" --skip-global --all --delete --json)
+if printf '%s' "$out" | jq -e '
+      .action == "dry_run"
+      and .selection.items == 1
+      and .selection.reclaimable_bytes == 7
+      and .deletion == null
+    ' >/dev/null; then
+  ok "dry run reports selection"
+else
+  bad "dry run JSON unexpected: $(printf '%s' "$out" | jq -c '{action,selection}')"
+fi
+exists "$WORK/jsonproj/dist"
+
+jsonruns "--json delete reports the outcome"
+out=$(devdiskclean --paths "$WORK/jsonproj" --skip-global --all --delete --yes --json)
+if printf '%s' "$out" | jq -e '
+      .action == "delete"
+      and .deletion.deleted_items == 1
+      and .deletion.failed_items == 0
+      and .deletion.reclaimed_bytes == 7
+    ' >/dev/null; then
+  ok "deletion reported"
+else
+  bad "delete JSON unexpected: $(printf '%s' "$out" | jq -c '.deletion')"
+fi
+absent "$WORK/jsonproj/dist"
+exists "$WORK/jsonproj/package.json"
 
 # ---------------------------------------------------------------- summary --
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
