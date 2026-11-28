@@ -23,8 +23,14 @@ Typical disk usage tools (like `du` or `ncdu`) treat all data equally. `devdiskc
 
 ## ✨ Features
 
-- **11+ Specialized Cleaners:**
-  - **Docker:** Dangling images and unused build cache.
+- **12 core cleaners:**
+  - **Docker:** Dangling images, unused build cache, and the (sparse-aware) disk image.
+  - **Global Caches:** npm/pnpm/yarn/bun, Go build + module cache, Gradle and Maven,
+    uv/pip/conda, Playwright/Cypress/Puppeteer browsers, ccache/sccache, clangd index,
+    Ruby/Elixir/Haskell/Composer caches, Xcode extras.
+  - **Project artifacts (13 declarative rules):** web build output (`.next`, `.nuxt`,
+    `dist`, `coverage`, ...), CMake/Make/Meson, .NET `bin`/`obj`, SwiftPM, Terraform,
+    Ruby, PHP, Elixir, Haskell, Unity, Unreal, Godot, Bazel.
   - **Rust:** `target` directories and global `~/.cargo` caches.
   - **Node.js:** `node_modules` folders.
   - **Python:** `venv`, `.venv`, and `__pycache__`.
@@ -67,13 +73,69 @@ devdiskclean --days 30
 
 **Scan a specific directory:**
 ```bash
-devdiskclean --path /path/to/projects
+devdiskclean --paths /path/to/projects
 ```
 
-**Non-interactive mode (Dangerous! Deletes all discovered clutter):**
+**Scan multiple directories:**
+```bash
+devdiskclean --paths /work /personal /tmp
+```
+
+**Non-interactive dry run (prints what would be deleted, changes nothing):**
 ```bash
 devdiskclean --delete
 ```
+
+**Non-interactive mode (deletes project-specific clutter in scanned paths):**
+```bash
+devdiskclean --delete --yes
+```
+
+**Non-interactive mode (deletes global system-level clutter):**
+```bash
+devdiskclean --delete-globals --yes
+```
+
+**Combine both for a full system cleanup:**
+```bash
+devdiskclean --delete --delete-globals --yes
+```
+
+High-risk items (Xcode Archives, simulator devices) are **never** deleted
+non-interactively unless you pass `--force-risk`.
+
+## 🔒 Safety model
+
+- Deletion never follows symlinks: a workspace link such as
+  `node_modules/@org/ui -> ../../packages/ui` is unlinked, not traversed.
+- An artifact is escalated to **High risk** when git tracks files inside it,
+  because regenerating the artifact cannot restore committed content.
+  Being *gitignored* is the normal, expected case and is not treated as a warning.
+- If git status cannot be determined, the item is treated as unverified (Medium),
+  never as clean.
+- Sizes count hardlinked files once, so pnpm/Bun/Cargo stores are not inflated.
+
+The destructive paths are exercised end-to-end against disposable fixtures in a
+container:
+
+```bash
+./docker/run.sh
+```
+
+## 🧪 Testing
+
+```bash
+cargo test                 # 68 unit + 7 integration tests
+cargo clippy --all-targets -- -D warnings
+./docker/run.sh            # 31 end-to-end safety checks, nothing outside the container
+```
+
+The crate is split into a library (`src/lib.rs`) and a thin binary, so the scan
+engine (`src/scan.rs`) and the UI state machine (`src/app.rs`) are testable
+without a terminal. Global cleaners expose `discover(home)` so their discovery
+can be tested against a temporary home directory instead of the real one.
+
+See [TRACKING.md](./TRACKING.md) for the review backlog and the test map.
 
 ## 🏗 Requirements
 - **Rust** (Stable)
