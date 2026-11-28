@@ -1,7 +1,41 @@
+use std::fmt;
+use std::path::PathBuf;
+
 use chrono::{DateTime, Utc};
 use ratatui::style::Color;
+/// What a cleaner is pointing at. Replaces the old `id: String`, which
+/// conflated filesystem paths, display strings, and delete-dispatch keys
+/// (see TRACKING.md C4 / D1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// A filesystem path. Stored losslessly so non-UTF-8 names survive.
+    Path(PathBuf),
+    /// A dangling docker image.
+    DockerImage(String),
+    /// The docker build cache.
+    DockerBuildCache,
+}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Target {
+    pub fn path(p: impl Into<PathBuf>) -> Self {
+        Target::Path(p.into())
+    }
+    pub fn key(&self) -> String {
+        match self {
+            Target::Path(p) => p.to_string_lossy().into_owned(),
+            Target::DockerImage(id) => format!("docker://image/{id}"),
+            Target::DockerBuildCache => "docker://build-cache".to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.key())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     BuildArtifact,
     PackageCache,
@@ -28,7 +62,7 @@ pub enum RiskLevel {
 }
 
 impl RiskLevel {
-    pub fn to_color(&self) -> Color {
+    pub fn to_color(self) -> Color {
         match self {
             RiskLevel::Low => Color::Green,
             RiskLevel::Medium => Color::Yellow,
@@ -49,9 +83,11 @@ impl std::fmt::Display for RiskLevel {
 
 #[derive(Debug, Clone)]
 pub struct DiscoveryResult {
-    pub id: String,
+    pub target: Target,
     pub size: u64,
-    pub last_accessed: Option<DateTime<Utc>>,
+    /// Newest modification time found inside the target (see TRACKING.md B11).
+    /// Directory atime is not a useful staleness signal.
+    pub last_modified: Option<DateTime<Utc>>,
     pub category: Category,
     pub risk_level: RiskLevel,
     pub risk_justification: String,
@@ -60,4 +96,6 @@ pub struct DiscoveryResult {
     pub repo_root_index: Option<usize>,
     /// Index of the path component that is the project root (contains anchor file)
     pub project_root_index: Option<usize>,
+    /// Whether this result is global (system-level) or local (scanned paths)
+    pub is_global: bool,
 }

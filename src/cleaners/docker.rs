@@ -1,19 +1,28 @@
 use std::path::Path;
-use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::Cleaner;
-use duct::cmd;
-use anyhow::Result;
-use ratatui::text::{Line, Span};
-use ratatui::style::{Style, Color, Modifier};
 use std::sync::mpsc::Sender;
+
+use anyhow::{Result, bail};
+use duct::cmd;
+use home::home_dir;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::cleaners::Cleaner;
+use crate::models::{Category, DiscoveryResult, RiskLevel, Target};
 use crate::utils::DeletionMsg;
 
 pub struct DockerCleaner;
 
 impl Cleaner for DockerCleaner {
-    fn id(&self) -> &str { "docker" }
-    fn name(&self) -> &str { "Docker Cleaner" }
-    fn description(&self) -> &str { "Identifies dangling images and unused build cache." }
+    fn id(&self) -> &str {
+        "docker"
+    }
+    fn name(&self) -> &str {
+        "Docker Cleaner"
+    }
+    fn description(&self) -> &str {
+        "Identifies dangling images and unused build cache."
+    }
 
     fn triggers(&self) -> &[&str] {
         &[]
@@ -25,97 +34,168 @@ impl Cleaner for DockerCleaner {
 
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
         let mut results = Vec::new();
-        let images_out = cmd!("docker", "images", "-f", "dangling=true", "--format", "{{.ID}}|{{.Size}}")
-            .stderr_null()
-            .read();
 
-        if let Ok(stdout) = images_out {
-            for line in stdout.lines() {
-                let parts: Vec<&str> = line.split('|').collect();
-                if parts.len() == 2 {
-                    let id = parts[0];
-                    let size = parse_docker_size(parts[1]);
-                    results.push(DiscoveryResult {
-                        id: format!("docker://image/{}", id),
-                        size,
-                        last_accessed: None,
-                        category: Category::BuildArtifact,
-                        risk_level: RiskLevel::Low,
-                        risk_justification: "Dangling image; not tagged or used by any container.".to_string(),
-                        cleaner_id: self.id().to_string(),
-                        repo_root_index: None,
-                        project_root_index: None,
-                    });
+        // The disk image is usually the single largest reclaimable item on a dev
+        // machine, and it is sparse -- report allocated bytes, not the logical
+        // length (TRACKING.md B16).
+        if let Some(home) = home_dir() {
+            let disk_image =
+                home.join("Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw");
+            if disk_image.is_file() {
+                let result = DiscoveryResult::global_allocated(
+                    &disk_image,
+                    Category::BuildArtifact,
+                    self.id(),
+                    RiskLevel::High,
+                    "The disk image holds every local image, container and volume. Quit Docker before deleting; it recreates an empty image on next start.",
+                );
+                if result.size > 0 {
+                    results.push(result);
                 }
             }
         }
 
-        let df_out = cmd!("docker", "system", "df", "--format", "{{.Type}}|{{.Reclaimable}}")
-            .stderr_null()
-            .read();
+        let images = cmd!(
+            "docker",
+            "images",
+            "-f",
+            "dangling=true",
+            "--format",
+            "{{.ID}}|{{.Size}}"
+        )
+        .stderr_null()
+        .read();
 
-        if let Ok(stdout) = df_out {
+        if let Ok(stdout) = images {
             for line in stdout.lines() {
-                let parts: Vec<&str> = line.split('|').collect();
-                if parts.len() == 2 && parts[0] == "Build Cache" {
-                    let size = parse_docker_size(parts[1]);
-                    if size > 0 {
-                        results.push(DiscoveryResult {
-                            id: "docker://build-cache".to_string(),
-                            size,
-                            last_accessed: None,
-                            category: Category::BuildArtifact,
-                            risk_level: RiskLevel::Low,
-                            risk_justification: "Unused build cache; will be rebuilt on next build if needed.".to_string(),
-                            cleaner_id: self.id().to_string(),
-                            repo_root_index: None,
-                            project_root_index: None,
-                        });
-                    }
-                }
+                let Some((id, size)) = line.split_once('|') else {
+                    continue;
+                };
+                results.push(DiscoveryResult {
+                    target: Target::DockerImage(id.trim().to_string()),
+                    size: parse_docker_size(size),
+                    last_modified: None,
+                    category: Category::BuildArtifact,
+                    risk_level: RiskLevel::Low,
+                    risk_justification:
+                        "Dangling image; not tagged or referenced by any container.".to_string(),
+                    cleaner_id: self.id().to_string(),
+                    repo_root_index: None,
+                    project_root_index: None,
+                    is_global: true,
+                });
             }
         }
+
+        let df = cmd!(
+            "docker",
+            "system",
+            "df",
+            "--format",
+            "{{.Type}}|{{.Reclaimable}}"
+        )
+        .stderr_null()
+        .read();
+
+        if let Ok(stdout) = df {
+            for line in stdout.lines() {
+                let Some((kind, reclaimable)) = line.split_once('|') else {
+                    continue;
+                };
+                if kind.trim() != "Build Cache" {
+                    continue;
+                }
+                let size = parse_docker_size(reclaimable);
+                if size == 0 {
+                    continue;
+                }
+                results.push(DiscoveryResult {
+                    target: Target::DockerBuildCache,
+                    size,
+                    last_modified: None,
+                    category: Category::BuildArtifact,
+                    risk_level: RiskLevel::Low,
+                    risk_justification: "Unused build cache; rebuilt on the next build if needed."
+                        .to_string(),
+                    cleaner_id: self.id().to_string(),
+                    repo_root_index: None,
+                    project_root_index: None,
+                    is_global: true,
+                });
+            }
+        }
+
         results
     }
 
-    fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
-        if result.id.contains("image/") {
-            let id = result.id.replace("docker://image/", "");
-            Line::from(vec![
+    fn format_location(&self, result: &DiscoveryResult) -> Line<'static> {
+        match &result.target {
+            Target::DockerImage(id) => Line::from(vec![
+                Span::styled("docker://image/", Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    id.clone(),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Target::DockerBuildCache => Line::from(vec![
                 Span::styled("docker://", Style::default().fg(Color::DarkGray)),
-                Span::styled("image/", Style::default().fg(Color::DarkGray)),
-                Span::styled(id, Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled("docker://", Style::default().fg(Color::DarkGray)),
-                Span::styled("build-cache", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-            ])
+                Span::styled(
+                    "build-cache",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            other => Line::from(other.to_string()),
         }
     }
 
-    fn delete(&self, id: &str, tx: &Sender<DeletionMsg>) -> Result<()> {
-        if id.contains("image/") {
-            let image_id = id.replace("docker://image/", "");
-            let _ = cmd!("docker", "rmi", "-f", image_id).stderr_null().run();
-            // We don't have individual file counts for docker, so we just send one progress msg.
-            let _ = tx.send(DeletionMsg::Progress { files: 1, bytes: 0 }); 
-        } else if id.contains("build-cache") {
-            let _ = cmd!("docker", "builder", "prune", "-f").stderr_null().run();
-            let _ = tx.send(DeletionMsg::Progress { files: 1, bytes: 0 });
+    /// Docker deletions must report failure: the previous implementation always
+    /// returned Ok and reported zero bytes even when `docker rmi` failed
+    /// (TRACKING.md C5).
+    fn delete(&self, target: &Target, tx: &Sender<DeletionMsg>) -> Result<()> {
+        match target {
+            Target::DockerImage(id) => {
+                cmd!("docker", "rmi", "-f", id)
+                    .stderr_null()
+                    .run()
+                    .map_err(|e| anyhow::anyhow!("docker rmi {id} failed: {e}"))?;
+            }
+            Target::DockerBuildCache => {
+                cmd!("docker", "builder", "prune", "-f")
+                    .stderr_null()
+                    .run()
+                    .map_err(|e| anyhow::anyhow!("docker builder prune failed: {e}"))?;
+            }
+            other => bail!("docker cleaner cannot delete {other}"),
         }
+
+        // Docker has no per-file accounting; byte totals come from discovery.
+        let _ = tx.send(DeletionMsg::Progress { files: 1, bytes: 0 });
         Ok(())
     }
 }
 
 fn parse_docker_size(s: &str) -> u64 {
     let s = s.to_uppercase();
-    let num_part: String = s.chars().filter(|c| c.is_digit(10) || *c == '.').collect();
+    // Take the numeric part before any unit or annotation ("1.2GB (72%)").
+    let num_part: String = s
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
     let num: f64 = num_part.parse().unwrap_or(0.0);
-    if s.contains("GB") { (num * 1_000_000_000.0) as u64 }
-    else if s.contains("MB") { (num * 1_000_000.0) as u64 }
-    else if s.contains("KB") { (num * 1_000.0) as u64 }
-    else { num as u64 }
+
+    if s.contains("GB") {
+        (num * 1_000_000_000.0) as u64
+    } else if s.contains("MB") {
+        (num * 1_000_000.0) as u64
+    } else if s.contains("KB") {
+        (num * 1_000.0) as u64
+    } else {
+        num as u64
+    }
 }
 
 #[cfg(test)]
@@ -123,15 +203,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_docker_discovery() {
-        let cleaner = DockerCleaner;
-        let _ = cleaner.global_discovery();
-    }
-
-    #[test]
     fn test_parse_docker_size() {
         assert_eq!(parse_docker_size("1.2GB"), 1_200_000_000);
         assert_eq!(parse_docker_size("450MB"), 450_000_000);
         assert_eq!(parse_docker_size("10KB"), 10_000);
+        assert_eq!(parse_docker_size("0B"), 0);
+        // `docker system df` annotates reclaimable with a percentage.
+        assert_eq!(parse_docker_size("1.2GB (72%)"), 1_200_000_000);
+    }
+
+    #[test]
+    fn test_docker_discovery_does_not_crash() {
+        let _ = DockerCleaner.global_discovery();
     }
 }

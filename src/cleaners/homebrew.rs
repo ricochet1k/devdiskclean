@@ -1,16 +1,22 @@
-use std::path::Path;
-use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::{Cleaner, calculate_dir_size, format_standard_path, find_last_index};
-use chrono::{DateTime, Utc};
+use std::path::{Path, PathBuf};
+
 use home::home_dir;
-use ratatui::text::Line;
+
+use crate::cleaners::Cleaner;
+use crate::models::{Category, DiscoveryResult, RiskLevel};
 
 pub struct HomebrewCleaner;
 
 impl Cleaner for HomebrewCleaner {
-    fn id(&self) -> &str { "homebrew" }
-    fn name(&self) -> &str { "Homebrew Cleaner" }
-    fn description(&self) -> &str { "Cleans global Homebrew download cache." }
+    fn id(&self) -> &str {
+        "homebrew"
+    }
+    fn name(&self) -> &str {
+        "Homebrew Cleaner"
+    }
+    fn description(&self) -> &str {
+        "Cleans global Homebrew download cache."
+    }
 
     fn triggers(&self) -> &[&str] {
         &[] // Homebrew is global
@@ -21,46 +27,26 @@ impl Cleaner for HomebrewCleaner {
     }
 
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
-        let mut results = Vec::new();
-        let home = match home_dir() {
-            Some(h) => h,
-            None => return results,
-        };
-
-        let paths = vec![
-            home.join("Library/Caches/Homebrew"),
-            Path::new("/home/linuxbrew/.cache/Homebrew").to_path_buf(),
-        ];
-
-        for path in paths {
-            if path.exists() && path.is_dir() {
-                let size = calculate_dir_size(&path);
-                if size > 0 {
-                    let metadata = path.metadata().ok();
-                    let last_accessed = metadata.and_then(|m| m.accessed().ok())
-                        .map(|t| DateTime::<Utc>::from(t));
-
-                    let project_root_index = find_last_index(&path);
-
-                    results.push(DiscoveryResult {
-                        id: path.to_string_lossy().to_string(),
-                        size,
-                        last_accessed,
-                        category: Category::PackageCache,
-                        risk_level: RiskLevel::Low,
-                        risk_justification: "Homebrew download cache; safe to clear.".to_string(),
-                        cleaner_id: self.id().to_string(),
-                        repo_root_index: None,
-                        project_root_index,
-                    });
-                }
-            }
+        let mut paths: Vec<PathBuf> = Vec::new();
+        if let Some(home) = home_dir() {
+            paths.push(home.join("Library/Caches/Homebrew"));
         }
-        results
-    }
+        paths.push(Path::new("/home/linuxbrew/.cache/Homebrew").to_path_buf());
 
-    fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
-        format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
+        paths
+            .iter()
+            .filter(|path| path.is_dir())
+            .map(|path| {
+                DiscoveryResult::global(
+                    path,
+                    Category::PackageCache,
+                    self.id(),
+                    RiskLevel::Low,
+                    "Homebrew download cache; 'brew cleanup' also works.",
+                )
+            })
+            .filter(|result| result.size > 0)
+            .collect()
     }
 }
 
@@ -69,8 +55,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_homebrew_discovery() {
-        let cleaner = HomebrewCleaner;
-        let _ = cleaner.global_discovery();
+    fn test_homebrew_discovery_does_not_crash() {
+        let _ = HomebrewCleaner.global_discovery();
     }
 }

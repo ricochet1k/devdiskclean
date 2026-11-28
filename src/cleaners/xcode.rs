@@ -1,16 +1,72 @@
 use std::path::Path;
-use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::{Cleaner, calculate_dir_size, format_standard_path, find_last_index};
-use chrono::{DateTime, Utc};
+
 use home::home_dir;
-use ratatui::text::Line;
+
+use crate::cleaners::Cleaner;
+use crate::models::{Category, DiscoveryResult, RiskLevel};
 
 pub struct XcodeCleaner;
 
+/// (subpath under $HOME, category, risk, justification)
+///
+/// Risk levels matter here: `--delete-globals` can remove all of these in one
+/// command, and Archives/CoreSimulator contain data that cannot be regenerated
+/// (TRACKING.md C3).
+const TARGETS: &[(&str, Category, RiskLevel, &str)] = &[
+    (
+        "Library/Developer/Xcode/DerivedData",
+        Category::BuildArtifact,
+        RiskLevel::Low,
+        "Xcode rebuilds derived data on the next build.",
+    ),
+    (
+        "Library/Developer/Xcode/iOS DeviceSupport",
+        Category::BuildArtifact,
+        RiskLevel::Medium,
+        "Re-copied from the device on the next debug session.",
+    ),
+    (
+        "Library/Developer/Xcode/Archives",
+        Category::BuildArtifact,
+        RiskLevel::High,
+        "Archived builds are not regenerable; App Store submissions and dSYMs may be lost.",
+    ),
+    (
+        "Library/Developer/CoreSimulator/Devices",
+        Category::SimulatorImage,
+        RiskLevel::High,
+        "Deletes every simulator plus all installed app data and state.",
+    ),
+];
+
+const ID: &str = "xcode";
+
+/// Discovery against an explicit home directory, so it can be tested
+/// without touching the real `$HOME`.
+pub fn discover(home: &Path) -> Vec<DiscoveryResult> {
+    TARGETS
+        .iter()
+        .map(|(subpath, category, risk, justification)| {
+            (home.join(subpath), *category, *risk, *justification)
+        })
+        .filter(|(path, ..)| path.is_dir())
+        .map(|(path, category, risk, justification)| {
+            DiscoveryResult::global(&path, category, ID, risk, justification)
+        })
+        .filter(|result| result.size > 0)
+        .collect()
+}
+
 impl Cleaner for XcodeCleaner {
-    fn id(&self) -> &str { "xcode" }
-    fn name(&self) -> &str { "Xcode Cleaner" }
-    fn description(&self) -> &str { "Cleans Xcode DerivedData and iOS DeviceSupport files." }
+    fn id(&self) -> &str {
+        ID
+    }
+    fn name(&self) -> &str {
+        "Xcode Cleaner"
+    }
+    fn description(&self) -> &str {
+        "Cleans Xcode DerivedData, Archives, DeviceSupport and simulators."
+    }
 
     fn triggers(&self) -> &[&str] {
         &[] // Xcode is primarily global
@@ -21,60 +77,62 @@ impl Cleaner for XcodeCleaner {
     }
 
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
-        let mut results = Vec::new();
-        let home = match home_dir() {
-            Some(h) => h,
-            None => return results,
-        };
-
-        let paths = vec![
-            (home.join("Library/Developer/Xcode/DerivedData"), "DerivedData"),
-            (home.join("Library/Developer/Xcode/iOS DeviceSupport"), "iOS DeviceSupport"),
-            (home.join("Library/Developer/Xcode/Archives"), "Archives"),
-            (home.join("Library/Developer/CoreSimulator/Devices"), "iOS Simulators"),
-        ];
-
-        for (path, _label) in paths {
-            if path.exists() && path.is_dir() {
-                let size = calculate_dir_size(&path);
-                if size > 0 {
-                    let metadata = path.metadata().ok();
-                    let last_accessed = metadata.and_then(|m| m.accessed().ok())
-                        .map(|t| DateTime::<Utc>::from(t));
-
-                    let project_root_index = find_last_index(&path);
-
-                    results.push(DiscoveryResult {
-                        id: path.to_string_lossy().to_string(),
-                        size,
-                        last_accessed,
-                        category: Category::BuildArtifact,
-                        risk_level: RiskLevel::Low,
-                        risk_justification: "Safe to delete; Xcode will recreate as needed.".to_string(),
-                        cleaner_id: self.id().to_string(),
-                        repo_root_index: None,
-                        project_root_index,
-                    });
-                }
-            }
+        match home_dir() {
+            Some(home) => discover(&home),
+            None => Vec::new(),
         }
-        results
-    }
-
-    fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
-        format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tempfile::tempdir;
 
     #[test]
-    fn test_xcode_discovery() {
-        let cleaner = XcodeCleaner;
-        // global_discovery depends on home_dir, hard to test without environment manipulation
-        // but we can verify it doesn't crash
-        let _ = cleaner.global_discovery();
+    fn archives_and_simulators_are_high_risk() {
+        for (subpath, _, risk, _) in TARGETS {
+            let expected = match *subpath {
+                p if p.contains("Archives") || p.contains("CoreSimulator") => RiskLevel::High,
+                p if p.contains("DeviceSupport") => RiskLevel::Medium,
+                _ => RiskLevel::Low,
+            };
+            assert_eq!(*risk, expected, "{subpath}");
+        }
+    }
+
+    #[test]
+    fn discovers_only_paths_that_exist() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join("Library/Developer/Xcode/DerivedData/abc")).unwrap();
+        fs::write(
+            home.join("Library/Developer/Xcode/DerivedData/abc/blob"),
+            vec![0u8; 32],
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("Library/Developer/Xcode/Archives/2024")).unwrap();
+        fs::write(
+            home.join("Library/Developer/Xcode/Archives/2024/app.xcarchive"),
+            vec![0u8; 32],
+        )
+        .unwrap();
+
+        let results = discover(home);
+        assert_eq!(results.len(), 2);
+
+        let archives = results
+            .iter()
+            .find(|r| r.target.key().contains("Archives"))
+            .expect("archives discovered");
+        assert_eq!(archives.risk_level, RiskLevel::High);
+        assert!(archives.is_global);
+    }
+
+    #[test]
+    fn empty_home_discovers_nothing() {
+        let dir = tempdir().unwrap();
+        assert!(discover(dir.path()).is_empty());
     }
 }

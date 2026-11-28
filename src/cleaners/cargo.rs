@@ -1,16 +1,56 @@
 use std::path::Path;
-use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::{Cleaner, calculate_dir_size, format_standard_path, find_last_index};
-use chrono::{DateTime, Utc};
+
 use home::home_dir;
-use ratatui::text::Line;
+
+use crate::cleaners::Cleaner;
+use crate::models::{Category, DiscoveryResult, RiskLevel};
 
 pub struct CargoCacheCleaner;
 
+const ID: &str = "cargo";
+
+/// Discovery against an explicit home directory, so it can be tested without
+/// touching the real `$HOME`.
+pub fn discover(home: &Path) -> Vec<DiscoveryResult> {
+    [
+        home.join(".cargo/registry/cache"),
+        home.join(".cargo/registry/src"),
+        home.join(".cargo/git/db"),
+    ]
+    .iter()
+    .filter(|path| path.is_dir())
+    .map(|path| {
+        let unpacked = path.ends_with("registry/src");
+        DiscoveryResult::global(
+            path,
+            Category::PackageCache,
+            ID,
+            if unpacked {
+                RiskLevel::Medium
+            } else {
+                RiskLevel::Low
+            },
+            if unpacked {
+                "Unpacked crate sources; Cargo re-extracts them (offline builds break until then)."
+            } else {
+                "Global cache; Cargo re-downloads packages as needed."
+            },
+        )
+    })
+    .filter(|result| result.size > 0)
+    .collect()
+}
+
 impl Cleaner for CargoCacheCleaner {
-    fn id(&self) -> &str { "cargo" }
-    fn name(&self) -> &str { "Cargo Cache" }
-    fn description(&self) -> &str { "Cleans global Cargo package and git caches." }
+    fn id(&self) -> &str {
+        ID
+    }
+    fn name(&self) -> &str {
+        "Cargo Cache"
+    }
+    fn description(&self) -> &str {
+        "Cleans global Cargo package and git caches."
+    }
 
     fn triggers(&self) -> &[&str] {
         &[] // Cargo cache is global
@@ -21,56 +61,55 @@ impl Cleaner for CargoCacheCleaner {
     }
 
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
-        let mut results = Vec::new();
-        let home = match home_dir() {
-            Some(h) => h,
-            None => return results,
-        };
-
-        let paths = vec![
-            (home.join(".cargo/registry/cache"), "Cargo Registry Cache"),
-            (home.join(".cargo/git/db"), "Cargo Git DB"),
-        ];
-
-        for (path, _label) in paths {
-            if path.exists() && path.is_dir() {
-                let size = calculate_dir_size(&path);
-                if size > 0 {
-                    let metadata = path.metadata().ok();
-                    let last_accessed = metadata.and_then(|m| m.accessed().ok())
-                        .map(|t| DateTime::<Utc>::from(t));
-
-                    let project_root_index = find_last_index(&path);
-
-                    results.push(DiscoveryResult {
-                        id: path.to_string_lossy().to_string(),
-                        size,
-                        last_accessed,
-                        category: Category::PackageCache,
-                        risk_level: RiskLevel::Low,
-                        risk_justification: "Global cache; Cargo will re-download packages.".to_string(),
-                        cleaner_id: self.id().to_string(),
-                        repo_root_index: None,
-                        project_root_index,
-                    });
-                }
-            }
+        match home_dir() {
+            Some(home) => discover(&home),
+            None => Vec::new(),
         }
-        results
-    }
-
-    fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
-        format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tempfile::tempdir;
 
     #[test]
-    fn test_cargo_discovery() {
-        let cleaner = CargoCacheCleaner;
-        let _ = cleaner.global_discovery();
+    fn discovers_cache_and_src_with_different_risk() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join(".cargo/registry/cache/pkg")).unwrap();
+        fs::write(
+            home.join(".cargo/registry/cache/pkg/a.crate"),
+            vec![0u8; 10],
+        )
+        .unwrap();
+        fs::create_dir_all(home.join(".cargo/registry/src/pkg")).unwrap();
+        fs::write(home.join(".cargo/registry/src/pkg/lib.rs"), vec![0u8; 10]).unwrap();
+
+        let results = discover(home);
+        assert_eq!(results.len(), 2);
+
+        let cache = results
+            .iter()
+            .find(|r| r.target.key().ends_with("cache"))
+            .unwrap();
+        let src = results
+            .iter()
+            .find(|r| r.target.key().ends_with("src"))
+            .unwrap();
+        assert_eq!(cache.risk_level, RiskLevel::Low);
+        assert_eq!(src.risk_level, RiskLevel::Medium);
+    }
+
+    #[test]
+    fn missing_directories_are_skipped() {
+        let dir = tempdir().unwrap();
+        assert!(discover(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn discovery_does_not_crash() {
+        let _ = CargoCacheCleaner.global_discovery();
     }
 }

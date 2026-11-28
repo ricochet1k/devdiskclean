@@ -1,16 +1,56 @@
 use std::path::Path;
-use crate::models::{Category, DiscoveryResult, RiskLevel};
-use crate::cleaners::{Cleaner, calculate_dir_size, format_standard_path, find_last_index};
-use chrono::{DateTime, Utc};
+
 use home::home_dir;
-use ratatui::text::Line;
+
+use crate::cleaners::Cleaner;
+use crate::models::{Category, DiscoveryResult, RiskLevel};
 
 pub struct AndroidCleaner;
 
+/// (subpath under $HOME, category, risk, justification)
+const TARGETS: &[(&str, Category, RiskLevel, &str)] = &[
+    (
+        ".android/avd",
+        Category::SimulatorImage,
+        RiskLevel::Medium,
+        "Re-creating AVDs requires re-downloading system images.",
+    ),
+    (
+        ".gradle/caches",
+        Category::PackageCache,
+        RiskLevel::Low,
+        "Gradle re-downloads dependencies as needed.",
+    ),
+];
+
+const ID: &str = "android";
+
+/// Discovery against an explicit home directory, so it can be tested
+/// without touching the real `$HOME`.
+pub fn discover(home: &Path) -> Vec<DiscoveryResult> {
+    TARGETS
+        .iter()
+        .map(|(subpath, category, risk, justification)| {
+            (home.join(subpath), *category, *risk, *justification)
+        })
+        .filter(|(path, ..)| path.is_dir())
+        .map(|(path, category, risk, justification)| {
+            DiscoveryResult::global(&path, category, ID, risk, justification)
+        })
+        .filter(|result| result.size > 0)
+        .collect()
+}
+
 impl Cleaner for AndroidCleaner {
-    fn id(&self) -> &str { "android" }
-    fn name(&self) -> &str { "Android Cleaner" }
-    fn description(&self) -> &str { "Cleans global Android simulator images and Gradle caches." }
+    fn id(&self) -> &str {
+        ID
+    }
+    fn name(&self) -> &str {
+        "Android Cleaner"
+    }
+    fn description(&self) -> &str {
+        "Cleans global Android simulator images and Gradle caches."
+    }
 
     fn triggers(&self) -> &[&str] {
         &[] // Android is global
@@ -21,56 +61,51 @@ impl Cleaner for AndroidCleaner {
     }
 
     fn global_discovery(&self) -> Vec<DiscoveryResult> {
-        let mut results = Vec::new();
-        let home = match home_dir() {
-            Some(h) => h,
-            None => return results,
-        };
-
-        let paths = vec![
-            (home.join(".android/avd"), RiskLevel::Medium, "Re-creating AVDs requires re-downloading system images."),
-            (home.join(".gradle/caches"), RiskLevel::Low, "Gradle will re-download dependencies as needed."),
-        ];
-
-        for (path, risk_level, risk_justification) in paths {
-            if path.exists() && path.is_dir() {
-                let size = calculate_dir_size(&path);
-                if size > 0 {
-                    let metadata = path.metadata().ok();
-                    let last_accessed = metadata.and_then(|m| m.accessed().ok())
-                        .map(|t| DateTime::<Utc>::from(t));
-
-                    let project_root_index = find_last_index(&path);
-
-                    results.push(DiscoveryResult {
-                        id: path.to_string_lossy().to_string(),
-                        size,
-                        last_accessed,
-                        category: if path.to_string_lossy().contains("avd") { Category::SimulatorImage } else { Category::PackageCache },
-                        risk_level,
-                        risk_justification: risk_justification.to_string(),
-                        cleaner_id: self.id().to_string(),
-                        repo_root_index: None,
-                        project_root_index,
-                    });
-                }
-            }
+        match home_dir() {
+            Some(home) => discover(&home),
+            None => Vec::new(),
         }
-        results
-    }
-
-    fn format_location<'a>(&self, result: &'a DiscoveryResult) -> Line<'a> {
-        format_standard_path(&result.id, result.repo_root_index, result.project_root_index)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tempfile::tempdir;
 
     #[test]
-    fn test_android_discovery() {
-        let cleaner = AndroidCleaner;
-        let _ = cleaner.global_discovery();
+    fn avds_are_marked_as_simulator_images() {
+        let (_, category, _, _) = TARGETS
+            .iter()
+            .find(|(subpath, ..)| subpath.ends_with("avd"))
+            .expect("avd target");
+        assert_eq!(*category, Category::SimulatorImage);
+    }
+
+    #[test]
+    fn discovers_avd_and_gradle_caches() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join(".android/avd/Pixel.avd")).unwrap();
+        fs::write(home.join(".android/avd/Pixel.avd/data"), vec![0u8; 16]).unwrap();
+        fs::create_dir_all(home.join(".gradle/caches/modules")).unwrap();
+        fs::write(home.join(".gradle/caches/modules/jar"), vec![0u8; 16]).unwrap();
+
+        let results = discover(home);
+        assert_eq!(results.len(), 2);
+
+        let avd = results
+            .iter()
+            .find(|r| r.target.key().contains("avd"))
+            .unwrap();
+        assert_eq!(avd.category, Category::SimulatorImage);
+        assert_eq!(avd.risk_level, RiskLevel::Medium);
+
+        let gradle = results
+            .iter()
+            .find(|r| r.target.key().contains("gradle"))
+            .unwrap();
+        assert_eq!(gradle.category, Category::PackageCache);
     }
 }
